@@ -1,0 +1,28 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "pi-cpp"
+version = "0.1.0"
+description = "Python bindings and offline runners for the pi.cpp C++ runtime"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "datasets>=2.19",
+  "numpy>=1.26",
+]
+
+[project.scripts]
+pi05-offline-run = "pi_cpp.offline.pi0_5_offline_run:main"
+
+[tool.scikit-build]
+cmake.version = ">=3.22"
+cmake.args = ["-DPI_CPP_BUILD_PYTHON=ON"]
+wheel.packages = ["python/pi_cpp"]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 100

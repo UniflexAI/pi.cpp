@@ -1,0 +1,21 @@
+{
+  "name": "pi.cpp",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "..",
+    "args": {
+      "BASE_IMAGE": "nvidia/cuda:12.6.3-devel-ubuntu22.04"
+    }
+  },
+  "runArgs": ["--gpus", "all", "--ipc=host"],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "llvm-vs-code-extensions.vscode-clangd"
+      ]
+    }
+  },
+  "postCreateCommand": "make py_sync && make test BUILD_TYPE=Debug"
+}

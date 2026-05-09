@@ -1,0 +1,16 @@
+/build/
+/out/
+/.cache/
+/.vscode/
+*.engine
+*.plan
+*.onnx
+*.onnx.data
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
+*.npy
+*.npz
+compile_commands.json
