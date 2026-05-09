@@ -1,111 +1,87 @@
 # pi.cpp
 
-Header-first C++ runtime for robot policy inference with split ONNX → TensorRT engines.
+C++/TensorRT runtime for robot policies.
 
-The initial target is π0.5 / OpenPI. The architecture intentionally keeps model backends separate so FastWAM can be added without rewriting the runtime core.
+## Use PI
 
-## Goals
+1. Convert the PyTorch checkpoint to split ONNX files using DiscoverRobotics/openpi:
 
-- C++ orchestration for policy inference on NVIDIA Jetson / AGX.
-- Split model execution into independently built TensorRT engines.
-- Prefer `.hpp` implementation files for a compact, inspectable runtime.
-- Hardcode the initial PI/FastWAM runtime constants instead of introducing YAML parsing.
-- Keep heavy model artifacts out of git.
-- Require a devcontainer for reproducible development.
+```bash
+# see export scripts in:
+# https://github.com/DiscoverRobotics/openpi
+```
 
-## Initial π0.5 backend plan
+Expected ONNX files:
 
-π0.5 inference is decomposed into TensorRT engines and small C++ glue:
+```text
+onnx/pi05_aloha/siglip.onnx
+onnx/pi05_aloha/prefix_lm.onnx
+onnx/pi05_aloha/suffix_denoise.onnx
+```
 
-- `siglip.engine`: image encoder, producing image tokens.
-- `prefix_lm.engine`: Gemma prefix prefill for image/text/discrete state tokens, producing KV cache.
-- `suffix_denoise.engine`: action/timestep denoise step.
-- C++ postprocess: action projection, denormalization, output formatting.
+2. Compile ONNX to TensorRT engines:
 
-No TensorRT-LLM graph path is assumed in the initial implementation. Engines are expected to come from ONNX export + TensorRT build scripts.
+```bash
+make trt_compile
+```
 
-## Future FastWAM backend plan
+This writes:
 
-FastWAM support should reuse the same core runtime:
+```text
+assets/pi05_aloha/siglip.engine
+assets/pi05_aloha/prefix_lm.engine
+assets/pi05_aloha/suffix_denoise.engine
+```
 
-- `video_vae.engine` / latent preparation.
-- `video_prefill.engine` for cached first-frame video tokens.
-- `action_denoise.engine` for action-only denoising.
-- Shared TensorRT engine registry, CUDA buffer utilities, and benchmark CLI.
+3. Run LeRobot offline inference:
 
-## Build
+```bash
+uv run pi_offline_run --dataset lerobot/aloha_sim_transfer_cube_human
+```
 
-Use the top-level `Makefile` as the main entrypoint:
+## Use FastWAM
+
+1. Convert the FastWAM checkpoint to split ONNX files using DiscoverRobotics/FastWAM:
+
+```bash
+# see export scripts in:
+# https://github.com/DiscoverRobotics/FastWAM
+```
+
+Expected ONNX files:
+
+```text
+onnx/fastwam_robotwin/video_vae.onnx
+onnx/fastwam_robotwin/video_prefill.onnx
+onnx/fastwam_robotwin/action_denoise.onnx
+```
+
+2. Compile ONNX to TensorRT engines:
+
+```bash
+make trt_compile FASTWAM=1
+```
+
+This writes:
+
+```text
+assets/fastwam_robotwin/video_vae.engine
+assets/fastwam_robotwin/video_prefill.engine
+assets/fastwam_robotwin/action_denoise.engine
+```
+
+3. Run LeRobot offline inference:
+
+```bash
+uv run fastwam_offline_run --dataset lerobotxxx
+```
+
+## Development
+
+Open this repo in the devcontainer, then run:
 
 ```bash
 make pi_run
 make pi_bench
 make pi_inspect
-make py_sync
-make pi05_offline_run
 ```
-
-The Makefile delegates C++ builds to CMake/Ninja. Runtime constants and default engine paths are hardcoded in headers for now; avoid YAML/config parsing until there is a concrete need.
-
-## Offline LeRobot runner
-
-`scripts/offline/pi0.5_offline_run.py` is the Python entrypoint for offline dataset testing. The importable module is `pi_cpp.offline.pi0_5_offline_run` and it calls the C++ runtime in-process through a pybind11 extension instead of shelling out to a binary. It reads a LeRobot sample boundary, invokes the C++ pipeline binding, and prints structured JSON including the C++ `runOnce` latency:
-
-```bash
-python3 scripts/offline/pi0.5_offline_run.py   --dataset lerobot/aloha_sim_transfer_cube_human   --episode-index 0   --frame-index 0   --pi-run build/pi-run   --asset-dir assets/pi05_aloha
-```
-
-For pipeline-only smoke tests before dataset dependencies are installed:
-
-```bash
-python3 scripts/offline/pi0.5_offline_run.py   --skip-dataset-load   --dataset lerobot/aloha_sim_transfer_cube_human   --pi-run build/pi-run
-```
-
-The Python binding returns the same timing fields as `pi-run --json`: `load_ms`, `run_once_ms`, `stage`, `ok`, and `message`.
-
-## Project stages
-
-1. **ONNX export + offline run**
-   - export split π0.5 ONNX files into this repo's expected layout
-   - compile them with `make trt_compile`
-   - complete LeRobot offline sample loading and in-process C++ pipeline execution
-
-2. **Accuracy comparison**
-   - compare TensorRT outputs against the OpenPI reference path
-   - report action-level errors and intermediate tensor diffs for prefix KV / suffix denoise
-
-3. **Closed-loop simulator validation**
-   - run the C++/Python pipeline in the simulator loop
-   - measure latency, control frequency, and task success rate
-
-## TensorRT engine compilation
-
-Convert split PI ONNX exports into TensorRT engines with:
-
-```bash
-make trt_compile \
-  PI_ONNX_DIR=onnx/pi05_aloha \
-  PI_ENGINE_DIR=assets/pi05_aloha
-```
-
-Expected ONNX inputs:
-
-```text
-$(PI_ONNX_DIR)/siglip.onnx
-$(PI_ONNX_DIR)/prefix_lm.onnx
-$(PI_ONNX_DIR)/suffix_denoise.onnx
-```
-
-Expected engine outputs:
-
-```text
-$(PI_ENGINE_DIR)/siglip.engine
-$(PI_ENGINE_DIR)/prefix_lm.engine
-$(PI_ENGINE_DIR)/suffix_denoise.engine
-```
-
-## Devcontainer
-
-This repo requires `.devcontainer/`. Open it with VS Code Dev Containers or compatible tooling.
-
-The devcontainer installs CMake/Ninja/C++ tooling. TensorRT and CUDA are expected from the base image or host NVIDIA runtime depending on target platform.
