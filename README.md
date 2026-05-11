@@ -41,7 +41,7 @@ assets/pi05_aloha/engines/suffix_step.engine
 1. Convert the FastWAM checkpoint to split ONNX files using DiscoverRobotics/FastWAM:
 
 ```bash
-make export_fastwam \
+make onnx_fastwam \
   FASTWAM_DIR=/path/to/FastWAM \
   FASTWAM_CHECKPOINT=/path/to/fastwam_checkpoint.pt \
   FASTWAM_DATASET_STATS=/path/to/dataset_stats.json

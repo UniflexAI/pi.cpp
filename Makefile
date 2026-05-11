@@ -50,7 +50,7 @@ VAE_IMAGE_ENCODER_ENGINE ?= $(FASTWAM_ENGINE_DIR)/vae_image_encoder.engine
 VIDEO_PREFILL_ENGINE ?= $(FASTWAM_ENGINE_DIR)/video_prefill.engine
 ACTION_STEP_ENGINE ?= $(FASTWAM_ENGINE_DIR)/action_step_dynamic_kv.engine
 
-.PHONY: all configure py_sync pi_run pi_bench pi_inspect pi05_offline_run onnx_pi05 export_fastwam engines_pi05 engines_fastwam test clean help FORCE
+.PHONY: all configure py_sync pi_run pi_bench pi_inspect pi05_offline_run onnx_pi05 onnx_fastwam engines_pi05 engines_fastwam test clean help FORCE
 
 all: pi_run
 
@@ -74,7 +74,7 @@ pi05_offline_run: py_sync
 
 onnx_pi05: $(PI_ONNX_FILES)
 
-export_fastwam: $(FASTWAM_ONNX_FILES)
+onnx_fastwam: $(FASTWAM_ONNX_FILES)
 
 engines_pi05: $(PREFIX_EMBED_ENGINE) $(PREFIX_LM_ENGINE) $(SUFFIX_STEP_ENGINE)
 
@@ -146,7 +146,7 @@ help:
 	@echo "  make pi_inspect   Build the pi-inspect executable"
 	@echo "  make pi05_offline_run  Build Python binding and run the LeRobot offline runner"
 	@echo "  make onnx_pi05        Convert a PI0.5 checkpoint into split ONNX files"
-	@echo "  make export_fastwam   Convert a FastWAM checkpoint into split ONNX files"
+	@echo "  make onnx_fastwam     Convert a FastWAM checkpoint into split ONNX files"
 	@echo "  make engines_pi05     Convert PI0.5 ONNX files into TensorRT engines"
 	@echo "  make engines_fastwam  Convert FastWAM ONNX files into TensorRT engines"
 	@echo "  make test         Build and run tests"
