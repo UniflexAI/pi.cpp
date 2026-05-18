@@ -10,11 +10,18 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "datasets>=2.19",
-  "numpy>=1.26",
+  "numpy>=1.26,<2",
+  "Pillow>=10",
 ]
 
 [project.scripts]
-pi05-offline-run = "pi_cpp.offline.pi0_5_offline_run:main"
+picpp = "pi_cpp.cli:main"
+pi_offline_run = "pi_cpp.offline.pi05_offline_run:main"
+pi05-offline-run = "pi_cpp.offline.pi05_offline_run:main"
+fastwam_offline_run = "pi_cpp.offline.fastwam_offline_run:main"
+pi-fastwam-offline-run = "pi_cpp.offline.fastwam_offline_run:main"
+smolvla_offline_run = "pi_cpp.offline.smolvla_offline_run:main"
+pi-smolvla-offline-run = "pi_cpp.offline.smolvla_offline_run:main"
 
 [tool.scikit-build]
 cmake.version = ">=3.22"

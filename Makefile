@@ -50,9 +50,9 @@ VAE_IMAGE_ENCODER_ENGINE ?= $(FASTWAM_ENGINE_DIR)/vae_image_encoder.engine
 VIDEO_PREFILL_ENGINE ?= $(FASTWAM_ENGINE_DIR)/video_prefill.engine
 ACTION_STEP_ENGINE ?= $(FASTWAM_ENGINE_DIR)/action_step_dynamic_kv.engine
 
-.PHONY: all configure py_sync pi_run pi_bench pi_inspect pi05_offline_run onnx_pi05 onnx_fastwam engines_pi05 engines_fastwam test clean help FORCE
+.PHONY: all configure py_sync pi05_offline_run onnx_pi05 onnx_fastwam engines_pi05 engines_fastwam test clean help FORCE
 
-all: pi_run
+all: test
 
 configure:
 	$(CMAKE) -S . -B $(BUILD_DIR) -GNinja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
@@ -60,17 +60,8 @@ configure:
 py_sync:
 	$(UV) sync
 
-pi_run: configure
-	$(CMAKE) --build $(BUILD_DIR) --target pi-run
-
-pi_bench: configure
-	$(CMAKE) --build $(BUILD_DIR) --target pi-bench
-
-pi_inspect: configure
-	$(CMAKE) --build $(BUILD_DIR) --target pi-inspect
-
 pi05_offline_run: py_sync
-	$(UV) run pi05-offline-run --skip-dataset-load --dataset lerobot/aloha_sim_transfer_cube_human
+	$(UV) run pi_offline_run --dataset lerobot/aloha_sim_transfer_cube_human --engine-dir $(PI_ENGINE_DIR)
 
 onnx_pi05: $(PI_ONNX_FILES)
 
@@ -141,9 +132,6 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  make pi_run       Build the pi-run executable"
-	@echo "  make pi_bench     Build the pi-bench executable"
-	@echo "  make pi_inspect   Build the pi-inspect executable"
 	@echo "  make pi05_offline_run  Build Python binding and run the LeRobot offline runner"
 	@echo "  make onnx_pi05        Convert a PI0.5 checkpoint into split ONNX files"
 	@echo "  make onnx_fastwam     Convert a FastWAM checkpoint into split ONNX files"

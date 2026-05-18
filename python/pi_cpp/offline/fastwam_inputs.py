@@ -1,0 +1,426 @@
+"""Prepare FastWAM runtime inputs for the C++ pybind entrypoint."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+from typing import Any
+
+import numpy as np
+
+PreparedFastWamRequest = tuple[
+    dict[str, np.ndarray],
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    dict[str, Any],
+]
+
+DEFAULT_INSTRUCTION = "Pick up the object and place it at the target."
+DEFAULT_PROMPT = (
+    "A video recorded from a robot's point of view executing the following instruction: {task}"
+)
+HEAD_CAMERA_ALIASES = (
+    "observation.images.cam_high",
+    "observation.images.head",
+    "observation.images.head_rgb",
+    "observation.images.front",
+    "head_rgb",
+    "head_camera",
+    "cam_high",
+)
+LEFT_CAMERA_ALIASES = (
+    "observation.images.cam_left_wrist",
+    "observation.images.left_wrist",
+    "observation.images.left",
+    "left_rgb",
+    "left_camera",
+    "cam_left_wrist",
+)
+RIGHT_CAMERA_ALIASES = (
+    "observation.images.cam_right_wrist",
+    "observation.images.right_wrist",
+    "observation.images.right",
+    "right_rgb",
+    "right_camera",
+    "cam_right_wrist",
+)
+STATE_ALIASES = (
+    "observation.state",
+    "observation.state.default",
+    "state",
+    "joint_state",
+)
+INSTRUCTION_ALIASES = (
+    "task",
+    "instruction",
+    "language_instruction",
+    "annotation.human.task_description",
+)
+
+
+def _to_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def _as_rgb_uint8(array: Any, *, name: str) -> np.ndarray:
+    image = _to_numpy(array)
+    if image.ndim == 4:
+        image = image[0]
+    if image.ndim != 3:
+        raise ValueError(f"{name} must be [H,W,3] or [T,H,W,3], got {image.shape}")
+    if image.shape[0] == 3 and image.shape[-1] != 3:
+        image = np.transpose(image, (1, 2, 0))
+    if image.shape[-1] != 3:
+        raise ValueError(f"{name} must have 3 RGB channels, got {image.shape}")
+    if image.dtype != np.uint8:
+        if np.issubdtype(image.dtype, np.floating) and image.max(initial=0.0) <= 1.0:
+            image = image * 255.0
+        image = np.clip(image, 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(image)
+
+
+def _resize_rgb(image: np.ndarray, size_wh: tuple[int, int]) -> np.ndarray:
+    from PIL import Image
+
+    pil_image = Image.fromarray(image.astype(np.uint8), mode="RGB")
+    resized = pil_image.resize(size_wh, resample=Image.BILINEAR)
+    return np.asarray(resized, dtype=np.uint8)
+
+
+def _first_sample_key(sample: Any, aliases: tuple[str, ...], *, path: Path) -> np.ndarray:
+    keys = set(sample.files)
+    for key in aliases:
+        if key in keys:
+            return sample[key]
+    raise KeyError(f"Missing FastWAM sample key in {path}. Tried aliases: {aliases}")
+
+
+def _repo_slug(repo_id: str) -> str:
+    return repo_id.replace("/", "__")
+
+
+def _default_lerobot_root(repo_id: str) -> Path:
+    data_dir = Path(os.environ.get("PI_CPP_DATA_DIR", Path.cwd() / "data")).expanduser()
+    return data_dir / "raw" / _repo_slug(repo_id)
+
+
+def _item_value(
+    item: dict[str, Any],
+    explicit_key: str | None,
+    aliases: tuple[str, ...],
+    *,
+    name: str,
+) -> Any:
+    if explicit_key is not None:
+        return item[explicit_key]
+    for key in aliases:
+        if key in item:
+            return item[key]
+    raise KeyError(f"Missing FastWAM LeRobot key for {name}. Tried aliases: {aliases}")
+
+
+def _optional_item_text(item: dict[str, Any], explicit_key: str | None) -> str | None:
+    keys = (explicit_key,) if explicit_key is not None else INSTRUCTION_ALIASES
+    for key in keys:
+        if key in item:
+            value = item[key]
+            if isinstance(value, bytes):
+                return value.decode("utf-8")
+            if isinstance(value, str):
+                return value
+            if hasattr(value, "item"):
+                return str(value.item())
+            return str(value)
+    return None
+
+
+def _task_from_index(item: dict[str, Any], dataset: Any) -> str | None:
+    if "task_index" not in item:
+        return None
+    task_index = item["task_index"]
+    if hasattr(task_index, "item"):
+        task_index = task_index.item()
+    tasks = getattr(getattr(dataset, "meta", None), "tasks", None)
+    if tasks is None:
+        return None
+    return str(tasks[int(task_index)])
+
+
+def _load_npz_sample(path: Path) -> tuple[dict[str, np.ndarray], str, dict[str, Any]]:
+    with np.load(path.expanduser(), allow_pickle=False) as sample:
+        head = _first_sample_key(
+            sample,
+            HEAD_CAMERA_ALIASES,
+            path=path,
+        )
+        left = _first_sample_key(
+            sample,
+            LEFT_CAMERA_ALIASES,
+            path=path,
+        )
+        right = _first_sample_key(
+            sample,
+            RIGHT_CAMERA_ALIASES,
+            path=path,
+        )
+        state = _first_sample_key(
+            sample,
+            STATE_ALIASES,
+            path=path,
+        )
+        instruction = (
+            str(sample["instruction"].item()) if "instruction" in set(sample.files) else DEFAULT_INSTRUCTION
+        )
+        return (
+            {
+                "head_rgb": _as_rgb_uint8(head, name="head_rgb"),
+                "left_rgb": _as_rgb_uint8(left, name="left_rgb"),
+                "right_rgb": _as_rgb_uint8(right, name="right_rgb"),
+                "state": np.ascontiguousarray(_to_numpy(state).astype(np.float32).reshape(-1)),
+            },
+            instruction,
+            {
+                "input_source": "npz_sample",
+                "sample": str(path.expanduser().resolve()),
+            },
+        )
+
+
+def _load_lerobot_sample(
+    args: argparse.Namespace,
+) -> tuple[dict[str, np.ndarray], str, dict[str, Any]]:
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    root = _default_lerobot_root(args.dataset)
+    dataset = LeRobotDataset(
+        args.dataset,
+        root=root,
+        episodes=[args.episode_index],
+        revision=args.revision,
+        download_videos=True,
+        video_backend=args.video_backend,
+    )
+    item = dataset[args.frame_index]
+    head_key = args.head_camera_key
+    left_key = args.left_camera_key
+    right_key = args.right_camera_key
+    state_key = args.state_key
+    head = _item_value(item, head_key, HEAD_CAMERA_ALIASES, name="head camera")
+    left = _item_value(item, left_key, LEFT_CAMERA_ALIASES, name="left camera")
+    right = _item_value(item, right_key, RIGHT_CAMERA_ALIASES, name="right camera")
+    state = _item_value(item, state_key, STATE_ALIASES, name="state")
+    instruction = (
+        args.instruction
+        or _optional_item_text(item, args.instruction_key)
+        or _task_from_index(item, dataset)
+        or DEFAULT_INSTRUCTION
+    )
+    return (
+        {
+            "head_rgb": _as_rgb_uint8(head, name=head_key or "head_rgb"),
+            "left_rgb": _as_rgb_uint8(left, name=left_key or "left_rgb"),
+            "right_rgb": _as_rgb_uint8(right, name=right_key or "right_rgb"),
+            "state": np.ascontiguousarray(_to_numpy(state).astype(np.float32).reshape(-1)),
+        },
+        instruction,
+        {
+            "input_source": "lerobot_dataset",
+            "dataset": args.dataset,
+            "episode_index": args.episode_index,
+            "frame_index": args.frame_index,
+            "camera_keys": {
+                "head": head_key or "auto",
+                "left": left_key or "auto",
+                "right": right_key or "auto",
+            },
+            "state_key": state_key or "auto",
+            "instruction_key": args.instruction_key or "auto",
+        },
+    )
+
+
+def _load_source_sample(
+    args: argparse.Namespace,
+) -> tuple[dict[str, np.ndarray], str, dict[str, Any]]:
+    if args.dataset is not None:
+        return _load_lerobot_sample(args)
+    return _load_npz_sample(args.sample)
+
+
+def _build_input_image(sample: dict[str, np.ndarray]) -> np.ndarray:
+    head = _resize_rgb(sample["head_rgb"], (320, 256))
+    left = _resize_rgb(sample["left_rgb"], (160, 128))
+    right = _resize_rgb(sample["right_rgb"], (160, 128))
+    bottom = np.concatenate([left, right], axis=1)
+    image = np.concatenate([head, bottom], axis=0)
+    image = image.transpose(2, 0, 1)[None].astype(np.float32)
+    return np.ascontiguousarray((image * (2.0 / 255.0) - 1.0).astype(np.float16))
+
+
+def _format_prompt(instruction: str) -> str:
+    text = str(instruction).strip()
+    if not text:
+        raise ValueError("FastWAM instruction cannot be empty")
+    if text.startswith("A video recorded from a robot's point of view"):
+        return text
+    return DEFAULT_PROMPT.format(task=text)
+
+
+def _resolve_text_cache_path(args: argparse.Namespace, instruction: str) -> tuple[Path, str]:
+    prompt = _format_prompt(instruction)
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    filename = f"{digest}.t5_len{int(args.text_context_len)}.{args.text_cache_encoder_id}.pt"
+    return args.text_cache_dir.expanduser().resolve() / filename, prompt
+
+
+def _load_text_context(args: argparse.Namespace, instruction: str) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    import torch
+
+    cache_path, prompt = _resolve_text_cache_path(args, instruction)
+    payload = torch.load(str(cache_path), map_location="cpu")
+    context = payload["context"]
+    context_mask = payload["mask"]
+    if context.shape[0] < args.text_context_len:
+        pad_len = args.text_context_len - int(context.shape[0])
+        context = torch.cat([context, torch.zeros((pad_len, context.shape[1]), dtype=context.dtype)], dim=0)
+        context_mask = torch.cat([context_mask, torch.zeros((pad_len,), dtype=context_mask.dtype)], dim=0)
+    context = context[: args.text_context_len].to(dtype=torch.float16).unsqueeze(0).clone()
+    context_mask = context_mask[: args.text_context_len].to(dtype=torch.bool).unsqueeze(0).clone()
+    context[~context_mask] = 0.0
+    context_mask = torch.ones_like(context_mask, dtype=torch.bool)
+    metadata = {
+        "text_context": "precomputed_t5_cache",
+        "semantic_text_encoder": "precomputed_cache",
+        "text_cache_path": str(cache_path),
+        "prompt": prompt,
+    }
+    return (
+        np.ascontiguousarray(context.numpy()),
+        np.ascontiguousarray(context_mask.numpy()),
+        metadata,
+    )
+
+
+def _load_dataset_stats(path: Path) -> dict[str, Any]:
+    return json.loads(path.expanduser().read_text())
+
+
+def _normalize_state(state: np.ndarray, stats: dict[str, Any]) -> np.ndarray:
+    state_stats = stats["state"]["default"]
+    mean = np.asarray(state_stats["global_mean"], dtype=np.float32).reshape(1, -1)
+    std = np.asarray(state_stats["global_std"], dtype=np.float32).reshape(1, -1)
+    return np.ascontiguousarray(np.clip((state.reshape(1, -1) - mean) / (std + 1e-8), -5.0, 5.0))
+
+
+def _load_proprio_encoder(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+    import torch
+
+    cache_path = args.proprio_encoder_cache.expanduser()
+    if cache_path.exists():
+        return torch.load(str(cache_path), map_location="cpu"), "cached_proprio_encoder"
+
+    checkpoint = torch.load(str(args.checkpoint.expanduser()), map_location="cpu", weights_only=False)
+    payload = {key: value.detach().cpu().clone() for key, value in dict(checkpoint["proprio_encoder"]).items()}
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(payload, str(cache_path))
+    return payload, "extracted_from_checkpoint"
+
+
+def _append_proprio(
+    args: argparse.Namespace,
+    context: np.ndarray,
+    context_mask: np.ndarray,
+    proprio: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    import torch
+
+    payload, source = _load_proprio_encoder(args)
+    weight = payload["weight"].detach().to(dtype=torch.float32).cpu().numpy()
+    bias = payload["bias"].detach().to(dtype=torch.float32).cpu().numpy()
+    proprio_token = (proprio.astype(np.float32) @ weight.T + bias).astype(np.float16)[:, None, :]
+    proprio_mask = np.ones((context_mask.shape[0], 1), dtype=np.bool_)
+    return (
+        np.ascontiguousarray(np.concatenate([context, proprio_token], axis=1)),
+        np.ascontiguousarray(np.concatenate([context_mask, proprio_mask], axis=1)),
+        source,
+    )
+
+
+def _load_action_denorm(stats: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    action_stats = stats["action"]["default"]
+    mean = np.asarray(action_stats["global_mean"], dtype=np.float32).reshape(-1)
+    std = np.asarray(action_stats["global_std"], dtype=np.float32).reshape(-1)
+    return np.ascontiguousarray(mean), np.ascontiguousarray(std)
+
+
+def _build_schedule(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray]:
+    u_steps = np.linspace(1.0, 0.0, args.steps + 1, dtype=np.float32)
+    sigma_steps = args.scheduler_shift * u_steps / (1.0 + (args.scheduler_shift - 1.0) * u_steps)
+    timesteps = (sigma_steps[:-1] * float(args.num_train_timesteps)).astype(np.float16)
+    deltas = (sigma_steps[1:] - sigma_steps[:-1]).astype(np.float32)
+    return np.ascontiguousarray(timesteps.reshape(args.steps, 1)), np.ascontiguousarray(deltas)
+
+
+def prepare_fastwam_request(args: argparse.Namespace) -> PreparedFastWamRequest:
+    import torch
+
+    start = time.perf_counter()
+    sample, sample_instruction, source_metadata = _load_source_sample(args)
+    instruction = args.instruction or sample_instruction
+    stats = _load_dataset_stats(args.dataset_stats)
+    input_image = _build_input_image(sample)
+    context, context_mask, text_metadata = _load_text_context(args, instruction)
+    proprio = _normalize_state(sample["state"], stats)
+    context, context_mask, proprio_source = _append_proprio(args, context, context_mask, proprio)
+
+    generator = torch.Generator(device="cpu").manual_seed(args.seed)
+    latents = torch.randn(
+        (1, args.action_horizon, args.action_dim),
+        generator=generator,
+        dtype=torch.float32,
+    )
+    latents_action = np.ascontiguousarray(latents.numpy().astype(np.float16))
+    timestep_action, scheduler_deltas = _build_schedule(args)
+    action_mean, action_std = _load_action_denorm(stats)
+    prepare_ms = (time.perf_counter() - start) * 1000.0
+
+    tensors = {
+        "input_image": input_image,
+        "context": context,
+        "context_mask": context_mask,
+        "latents_action": latents_action,
+        "timestep_action": timestep_action,
+    }
+    metadata = {
+        "model": "fastwam",
+        "runtime_mode": "python_wrapper_pybind_cpp_runtime",
+        "instruction": instruction,
+        "engine_dir": str(args.engine_dir),
+        "checkpoint": str(args.checkpoint.expanduser().resolve()),
+        "dataset_stats": str(args.dataset_stats.expanduser().resolve()),
+        "steps": args.steps,
+        "warmup": args.warmup,
+        "iters": args.iters,
+        "action_horizon": args.action_horizon,
+        "action_dim": args.action_dim,
+        "seed": args.seed,
+        "prepare_ms": prepare_ms,
+        "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+        "scheduler": {
+            "num_train_timesteps": args.num_train_timesteps,
+            "shift": args.scheduler_shift,
+            "deltas": scheduler_deltas.tolist(),
+        },
+        "proprio_source": proprio_source,
+        "normalized_proprio_shape": list(proprio.shape),
+    }
+    metadata.update(source_metadata)
+    metadata.update(text_metadata)
+    return tensors, scheduler_deltas, action_mean, action_std, metadata

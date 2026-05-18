@@ -40,3 +40,9 @@ class Status {
 };
 
 }  // namespace pi_cpp
+
+#define RETURN_IF_ERROR(expr)            \
+  do {                                   \
+    ::pi_cpp::Status status__ = (expr);  \
+    if (!status__.ok()) return status__; \
+  } while (false)

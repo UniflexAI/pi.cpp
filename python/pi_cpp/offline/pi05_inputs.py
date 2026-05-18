@@ -1,0 +1,131 @@
+"""Prepare PI0.5 runtime inputs for the C++ pybind entrypoint."""
+
+from __future__ import annotations
+
+import argparse
+from itertools import islice
+import os
+from pathlib import Path
+import time
+from typing import Any
+
+import numpy as np
+
+PreparedPi05Request = tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, dict[str, Any]]
+
+
+def _tensor_to_numpy(tensor: Any) -> np.ndarray:
+    return np.ascontiguousarray(tensor.detach().cpu().numpy())
+
+
+def _value_to_float32(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.ascontiguousarray(np.asarray(value, dtype=np.float32))
+
+
+def _resolve_model_ref(default_ref: str, explicit_ref: str | None) -> str:
+    if explicit_ref is not None:
+        return explicit_ref
+
+    from pi_cpp.models.pi05 import model_dir
+
+    local_dir = model_dir(default_ref)
+    if local_dir.exists():
+        return str(local_dir)
+    return default_ref
+
+
+def _select_batch(dataset: Any, frame_index: int) -> Any:
+    from torch.utils.data import DataLoader
+
+    loader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=0)
+    return next(islice(loader, frame_index, None))
+
+
+def prepare_dataset_request(args: argparse.Namespace) -> PreparedPi05Request:
+    import torch
+    from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
+    from lerobot.utils.constants import ACTION, OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
+    from pi_cpp.models.pi05 import (
+        adapt_config_to_dataset,
+        dataset_root,
+        load_pi05_config,
+        load_pi05_processors,
+        make_pi05_dataset,
+        override_inference_steps,
+    )
+
+    model_ref = _resolve_model_ref(args.default_model_ref, args.model_ref)
+    os.environ["PI05_TOKENIZER_NAME"] = args.tokenizer
+    root = dataset_root(args.dataset)
+    raw_config = load_pi05_config(model_ref, revision=args.revision)
+    raw_config.repo_id = args.dataset
+
+    ds_meta = LeRobotDatasetMetadata(args.dataset, root=root, revision=args.revision)
+    config = adapt_config_to_dataset(
+        raw_config,
+        ds_meta=ds_meta,
+        device=args.device,
+        model_ref=model_ref,
+        compile_model=False,
+    )
+    config = override_inference_steps(config, args.steps)
+    dataset = make_pi05_dataset(
+        config=config,
+        root=root,
+        episodes=[args.episode_index],
+        revision=args.revision,
+    )
+    preprocessor, _ = load_pi05_processors(config=config, dataset_stats=dataset.meta.stats)
+    raw_batch = _select_batch(dataset, args.frame_index)
+
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+
+    start = time.perf_counter()
+    with torch.no_grad():
+        batch = preprocessor(raw_batch)
+        image_key = next(iter(config.image_features))
+        image = batch[image_key].to(torch.float32).contiguous()
+        tokens = batch[OBS_LANGUAGE_TOKENS].contiguous()
+        attention_mask = batch[OBS_LANGUAGE_ATTENTION_MASK].contiguous()
+        x_t = torch.normal(
+            mean=0.0,
+            std=1.0,
+            size=(tokens.shape[0], config.chunk_size, config.max_action_dim),
+            dtype=torch.float32,
+            device=tokens.device,
+        ).contiguous()
+    prepare_ms = (time.perf_counter() - start) * 1000.0
+
+    action_stats = dataset.meta.stats[ACTION]
+    action_min = _value_to_float32(action_stats["min"])
+    action_max = _value_to_float32(action_stats["max"])
+    action_dim = int(config.output_features[ACTION].shape[0])
+
+    tensors = {
+        "image": _tensor_to_numpy(image),
+        "tokens": _tensor_to_numpy(tokens),
+        "attention_mask": _tensor_to_numpy(attention_mask),
+        "x_t": _tensor_to_numpy(x_t),
+    }
+    metadata = {
+        "model": "pi05",
+        "runtime_mode": "python_wrapper_pybind_cpp_runtime",
+        "dataset": args.dataset,
+        "episode_index": args.episode_index,
+        "frame_index": args.frame_index,
+        "model_ref": model_ref,
+        "tokenizer": args.tokenizer,
+        "engine_dir": str(args.engine_dir),
+        "device": args.device,
+        "steps": args.steps,
+        "warmup": args.warmup,
+        "iters": args.iters,
+        "action_dim": action_dim,
+        "seed": args.seed,
+        "prepare_ms": prepare_ms,
+        "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+    }
+    return tensors, action_min, action_max, metadata

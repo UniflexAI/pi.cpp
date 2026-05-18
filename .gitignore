@@ -2,6 +2,8 @@
 /out/
 /.cache/
 /.vscode/
+__pycache__/
+*.pyc
 *.engine
 *.plan
 *.onnx

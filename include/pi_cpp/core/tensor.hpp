@@ -12,6 +12,7 @@ namespace pi_cpp {
 enum class DType {
   kBool,
   kInt32,
+  kInt64,
   kFloat16,
   kBFloat16,
   kFloat32,
@@ -24,6 +25,8 @@ inline constexpr std::size_t ByteSize(DType dtype) {
     case DType::kInt32:
     case DType::kFloat32:
       return 4;
+    case DType::kInt64:
+      return 8;
     case DType::kFloat16:
     case DType::kBFloat16:
       return 2;
@@ -49,6 +52,13 @@ struct TensorSpec {
     return static_cast<std::size_t>(shape.NumElements()) * ByteSize(dtype);
   }
 };
+
+inline const TensorSpec* FindTensorSpec(std::span<const TensorSpec> specs, std::string_view name) {
+  for (const auto& spec : specs) {
+    if (spec.name == name) return &spec;
+  }
+  return nullptr;
+}
 
 struct TensorView {
   TensorSpec spec;
