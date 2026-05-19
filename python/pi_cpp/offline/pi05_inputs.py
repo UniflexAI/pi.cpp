@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 from itertools import islice
 import os
 from pathlib import Path
@@ -43,7 +42,22 @@ def _select_batch(dataset: Any, frame_index: int) -> Any:
     return next(islice(loader, frame_index, None))
 
 
-def prepare_dataset_request(args: argparse.Namespace) -> PreparedPi05Request:
+def prepare_dataset_request(
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    engine_dir: Path,
+    model_ref: str | None,
+    default_model_ref: str,
+    tokenizer: str,
+    revision: str,
+    device: str,
+    steps: int,
+    warmup: int,
+    iters: int,
+    seed: int,
+) -> PreparedPi05Request:
     import torch
     from lerobot.datasets.dataset_metadata import LeRobotDatasetMetadata
     from lerobot.utils.constants import ACTION, OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
@@ -56,32 +70,32 @@ def prepare_dataset_request(args: argparse.Namespace) -> PreparedPi05Request:
         override_inference_steps,
     )
 
-    model_ref = _resolve_model_ref(args.default_model_ref, args.model_ref)
-    os.environ["PI05_TOKENIZER_NAME"] = args.tokenizer
-    root = dataset_root(args.dataset)
-    raw_config = load_pi05_config(model_ref, revision=args.revision)
-    raw_config.repo_id = args.dataset
+    resolved_model_ref = _resolve_model_ref(default_model_ref, model_ref)
+    os.environ["PI05_TOKENIZER_NAME"] = tokenizer
+    root = dataset_root(dataset)
+    raw_config = load_pi05_config(resolved_model_ref, revision=revision)
+    raw_config.repo_id = dataset
 
-    ds_meta = LeRobotDatasetMetadata(args.dataset, root=root, revision=args.revision)
+    ds_meta = LeRobotDatasetMetadata(dataset, root=root, revision=revision)
     config = adapt_config_to_dataset(
         raw_config,
         ds_meta=ds_meta,
-        device=args.device,
-        model_ref=model_ref,
+        device=device,
+        model_ref=resolved_model_ref,
         compile_model=False,
     )
-    config = override_inference_steps(config, args.steps)
+    config = override_inference_steps(config, steps)
     dataset = make_pi05_dataset(
         config=config,
         root=root,
-        episodes=[args.episode_index],
-        revision=args.revision,
+        episodes=[episode_index],
+        revision=revision,
     )
     preprocessor, _ = load_pi05_processors(config=config, dataset_stats=dataset.meta.stats)
-    raw_batch = _select_batch(dataset, args.frame_index)
+    raw_batch = _select_batch(dataset, frame_index)
 
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed_all(args.seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
 
     start = time.perf_counter()
     with torch.no_grad():
@@ -113,18 +127,18 @@ def prepare_dataset_request(args: argparse.Namespace) -> PreparedPi05Request:
     metadata = {
         "model": "pi05",
         "runtime_mode": "python_wrapper_pybind_cpp_runtime",
-        "dataset": args.dataset,
-        "episode_index": args.episode_index,
-        "frame_index": args.frame_index,
-        "model_ref": model_ref,
-        "tokenizer": args.tokenizer,
-        "engine_dir": str(args.engine_dir),
-        "device": args.device,
-        "steps": args.steps,
-        "warmup": args.warmup,
-        "iters": args.iters,
+        "dataset": raw_config.repo_id,
+        "episode_index": episode_index,
+        "frame_index": frame_index,
+        "model_ref": resolved_model_ref,
+        "tokenizer": tokenizer,
+        "engine_dir": str(engine_dir),
+        "device": device,
+        "steps": steps,
+        "warmup": warmup,
+        "iters": iters,
         "action_dim": action_dim,
-        "seed": args.seed,
+        "seed": seed,
         "prepare_ms": prepare_ms,
         "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
     }

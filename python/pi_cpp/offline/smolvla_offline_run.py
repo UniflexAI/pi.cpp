@@ -25,7 +25,6 @@ def add_smolvla_offline_args(
     parser.add_argument("--episode-index", type=int, default=0)
     parser.add_argument("--frame-index", type=int, default=0)
     parser.add_argument("--revision", default="main")
-    parser.add_argument("--video-backend", default="pyav")
     parser.add_argument("--engine-dir", type=Path, default=DEFAULT_SMOLVLA_ENGINE_DIR)
     parser.add_argument("--model-ref", default="lerobot/smolvla_base")
     parser.add_argument("--model-cache-dir", type=Path)
@@ -58,7 +57,15 @@ def main() -> int:
 
     from pi_cpp.offline.runtime import run_smolvla_once
 
-    run = run_smolvla_once(args)
+    run = run_smolvla_once(
+        dataset=args.dataset,
+        episode_index=args.episode_index,
+        frame_index=args.frame_index,
+        revision=args.revision,
+        engine_dir=args.engine_dir,
+        model_ref=args.model_ref,
+        instruction=args.instruction,
+    )
     write_outputs(args, run.action, run.metadata)
     print(json.dumps(run.metadata, indent=2, sort_keys=True))
     return run.status_code

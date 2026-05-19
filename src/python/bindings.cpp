@@ -78,8 +78,6 @@ py::dict ResultToDict(const pi_cpp::Pi05RunResult& result) {
   out["prefix_embed_ms"] = result.prefix_embed_ms;
   out["prefix_lm_ms"] = result.prefix_lm_ms;
   out["suffix_loop_ms"] = result.suffix_loop_ms;
-  out["action_shape"] = result.action_shape;
-  out["action_size"] = result.action.size();
   return out;
 }
 
@@ -147,7 +145,6 @@ PYBIND11_MODULE(_native, m) {
       .def_readonly("prefix_embed_ms", &pi_cpp::Pi05RunResult::prefix_embed_ms)
       .def_readonly("prefix_lm_ms", &pi_cpp::Pi05RunResult::prefix_lm_ms)
       .def_readonly("suffix_loop_ms", &pi_cpp::Pi05RunResult::suffix_loop_ms)
-      .def_readonly("action_shape", &pi_cpp::Pi05RunResult::action_shape)
       .def_readonly("action", &pi_cpp::Pi05RunResult::action)
       .def("to_dict", py::overload_cast<const pi_cpp::Pi05RunResult&>(&ResultToDict));
 
@@ -155,49 +152,18 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<std::filesystem::path>())
       .def("load", [](pi_cpp::Pi05OfflineRunner& runner) {
         ThrowIfError(runner.Load());
-        return runner.load_ms();
       })
-      .def("run_once", [](pi_cpp::Pi05OfflineRunner& runner, const py::dict& tensors,
-                          const py::array_t<float, py::array::c_style | py::array::forcecast>& action_min,
-                          const py::array_t<float, py::array::c_style | py::array::forcecast>& action_max, int steps,
-                          int action_dim) {
+      .def_property_readonly("load_ms", &pi_cpp::Pi05OfflineRunner::load_ms)
+      .def("run_once", [](pi_cpp::Pi05OfflineRunner& runner, const py::dict& tensors) {
         pi_cpp::Pi05OfflineRequest request;
         request.image = HostTensorFromArray("image", DictArray(tensors, "image"));
         request.tokens = HostTensorFromArray("tokens", DictArray(tensors, "tokens"));
         request.attention_mask = HostTensorFromArray("attention_mask", DictArray(tensors, "attention_mask"));
         request.x_t = HostTensorFromArray("x_t", DictArray(tensors, "x_t"));
-        request.action_min = FloatVectorFromArray(action_min);
-        request.action_max = FloatVectorFromArray(action_max);
-        request.steps = steps;
-        request.action_dim = action_dim;
-        request.dt = -1.0F / static_cast<float>(steps);
         pi_cpp::Pi05RunResult result;
         ThrowIfError(runner.RunOnce(request, &result));
         return result;
       });
-
-  m.def(
-      "run_pi05_once",
-      [](const std::filesystem::path& engine_dir, const py::dict& tensors,
-         const py::array_t<float, py::array::c_style | py::array::forcecast>& action_min,
-         const py::array_t<float, py::array::c_style | py::array::forcecast>& action_max, int steps,
-         int action_dim) {
-        pi_cpp::Pi05OfflineRequest request;
-        request.image = HostTensorFromArray("image", DictArray(tensors, "image"));
-        request.tokens = HostTensorFromArray("tokens", DictArray(tensors, "tokens"));
-        request.attention_mask = HostTensorFromArray("attention_mask", DictArray(tensors, "attention_mask"));
-        request.x_t = HostTensorFromArray("x_t", DictArray(tensors, "x_t"));
-        request.action_min = FloatVectorFromArray(action_min);
-        request.action_max = FloatVectorFromArray(action_max);
-        request.steps = steps;
-        request.action_dim = action_dim;
-        request.dt = -1.0F / static_cast<float>(steps);
-        pi_cpp::Pi05RunResult result;
-        ThrowIfError(pi_cpp::RunPi05Once(engine_dir, request, &result));
-        return result;
-      },
-      py::arg("engine_dir") = std::filesystem::path("assets/pi05_aloha/engines"), py::arg("tensors"),
-      py::arg("action_min"), py::arg("action_max"), py::arg("steps") = 10, py::arg("action_dim") = 14);
 
   py::class_<pi_cpp::FastWamRunResult>(m, "FastWamResult")
       .def_readonly("load_ms", &pi_cpp::FastWamRunResult::load_ms)
@@ -216,8 +182,8 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<std::filesystem::path>())
       .def("load", [](pi_cpp::FastWamOfflineRunner& runner) {
         ThrowIfError(runner.Load());
-        return runner.load_ms();
       })
+      .def_property_readonly("load_ms", &pi_cpp::FastWamOfflineRunner::load_ms)
       .def("run_once", [](pi_cpp::FastWamOfflineRunner& runner, const py::dict& tensors,
                           const py::array_t<float, py::array::c_style | py::array::forcecast>& scheduler_deltas,
                           const py::array_t<float, py::array::c_style | py::array::forcecast>& action_mean,
@@ -279,8 +245,8 @@ PYBIND11_MODULE(_native, m) {
       .def(py::init<std::filesystem::path>())
       .def("load", [](pi_cpp::SmolVlaOfflineRunner& runner) {
         ThrowIfError(runner.Load());
-        return runner.load_ms();
       })
+      .def_property_readonly("load_ms", &pi_cpp::SmolVlaOfflineRunner::load_ms)
       .def("run_once", [](pi_cpp::SmolVlaOfflineRunner& runner, const py::dict& tensors,
                           const py::array_t<float, py::array::c_style | py::array::forcecast>& action_mean,
                           const py::array_t<float, py::array::c_style | py::array::forcecast>& action_std, int steps,

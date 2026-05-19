@@ -7,7 +7,11 @@
       "BASE_IMAGE": "nvidia/cuda:12.6.3-devel-ubuntu22.04"
     }
   },
-  "runArgs": ["--gpus", "all", "--ipc=host"],
+  "runArgs": [
+    "--device",
+    "nvidia.com/gpu=all",
+    "--ipc=host"
+  ],
   "customizations": {
     "vscode": {
       "extensions": [

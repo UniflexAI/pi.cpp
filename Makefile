@@ -61,7 +61,7 @@ py_sync:
 	$(UV) sync
 
 pi05_offline_run: py_sync
-	$(UV) run pi_offline_run --dataset lerobot/aloha_sim_transfer_cube_human --engine-dir $(PI_ENGINE_DIR)
+	$(UV) run pi_offline_run
 
 onnx_pi05: $(PI_ONNX_FILES)
 
@@ -132,7 +132,7 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  make pi05_offline_run  Build Python binding and run the LeRobot offline runner"
+	@echo "  make pi05_offline_run  Build Python binding and run the PI0.5 wrapper smoke runner"
 	@echo "  make onnx_pi05        Convert a PI0.5 checkpoint into split ONNX files"
 	@echo "  make onnx_fastwam     Convert a FastWAM checkpoint into split ONNX files"
 	@echo "  make engines_pi05     Convert PI0.5 ONNX files into TensorRT engines"

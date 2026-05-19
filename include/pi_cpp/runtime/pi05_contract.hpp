@@ -5,7 +5,6 @@
 namespace pi_cpp::pi05 {
 
 inline constexpr std::string_view kModelName = "pi05";
-inline constexpr std::string_view kDefaultEngineDir = "assets/pi05_aloha/engines";
 
 inline constexpr std::string_view kPrefixEmbedStage = "prefix_embed";
 inline constexpr std::string_view kPrefixLmStage = "prefix_lm";

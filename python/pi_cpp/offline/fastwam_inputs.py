@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -194,32 +193,39 @@ def _load_npz_sample(path: Path) -> tuple[dict[str, np.ndarray], str, dict[str, 
 
 
 def _load_lerobot_sample(
-    args: argparse.Namespace,
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    video_backend: str,
+    head_camera_key: str | None,
+    left_camera_key: str | None,
+    right_camera_key: str | None,
+    state_key: str | None,
+    instruction_key: str | None,
+    instruction: str | None,
 ) -> tuple[dict[str, np.ndarray], str, dict[str, Any]]:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    root = _default_lerobot_root(args.dataset)
-    dataset = LeRobotDataset(
-        args.dataset,
+    root = _default_lerobot_root(dataset)
+    lerobot_dataset = LeRobotDataset(
+        dataset,
         root=root,
-        episodes=[args.episode_index],
-        revision=args.revision,
+        episodes=[episode_index],
+        revision=revision,
         download_videos=True,
-        video_backend=args.video_backend,
+        video_backend=video_backend,
     )
-    item = dataset[args.frame_index]
-    head_key = args.head_camera_key
-    left_key = args.left_camera_key
-    right_key = args.right_camera_key
-    state_key = args.state_key
+    item = lerobot_dataset[frame_index]
     head = _item_value(item, head_key, HEAD_CAMERA_ALIASES, name="head camera")
     left = _item_value(item, left_key, LEFT_CAMERA_ALIASES, name="left camera")
     right = _item_value(item, right_key, RIGHT_CAMERA_ALIASES, name="right camera")
     state = _item_value(item, state_key, STATE_ALIASES, name="state")
-    instruction = (
-        args.instruction
-        or _optional_item_text(item, args.instruction_key)
-        or _task_from_index(item, dataset)
+    resolved_instruction = (
+        instruction
+        or _optional_item_text(item, instruction_key)
+        or _task_from_index(item, lerobot_dataset)
         or DEFAULT_INSTRUCTION
     )
     return (
@@ -229,29 +235,21 @@ def _load_lerobot_sample(
             "right_rgb": _as_rgb_uint8(right, name=right_key or "right_rgb"),
             "state": np.ascontiguousarray(_to_numpy(state).astype(np.float32).reshape(-1)),
         },
-        instruction,
+        resolved_instruction,
         {
             "input_source": "lerobot_dataset",
-            "dataset": args.dataset,
-            "episode_index": args.episode_index,
-            "frame_index": args.frame_index,
+            "dataset": dataset,
+            "episode_index": episode_index,
+            "frame_index": frame_index,
             "camera_keys": {
                 "head": head_key or "auto",
                 "left": left_key or "auto",
                 "right": right_key or "auto",
             },
             "state_key": state_key or "auto",
-            "instruction_key": args.instruction_key or "auto",
+            "instruction_key": instruction_key or "auto",
         },
     )
-
-
-def _load_source_sample(
-    args: argparse.Namespace,
-) -> tuple[dict[str, np.ndarray], str, dict[str, Any]]:
-    if args.dataset is not None:
-        return _load_lerobot_sample(args)
-    return _load_npz_sample(args.sample)
 
 
 def _build_input_image(sample: dict[str, np.ndarray]) -> np.ndarray:
@@ -273,26 +271,43 @@ def _format_prompt(instruction: str) -> str:
     return DEFAULT_PROMPT.format(task=text)
 
 
-def _resolve_text_cache_path(args: argparse.Namespace, instruction: str) -> tuple[Path, str]:
+def _resolve_text_cache_path(
+    *,
+    text_cache_dir: Path,
+    text_cache_encoder_id: str,
+    text_context_len: int,
+    instruction: str,
+) -> tuple[Path, str]:
     prompt = _format_prompt(instruction)
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    filename = f"{digest}.t5_len{int(args.text_context_len)}.{args.text_cache_encoder_id}.pt"
-    return args.text_cache_dir.expanduser().resolve() / filename, prompt
+    filename = f"{digest}.t5_len{int(text_context_len)}.{text_cache_encoder_id}.pt"
+    return text_cache_dir.expanduser().resolve() / filename, prompt
 
 
-def _load_text_context(args: argparse.Namespace, instruction: str) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+def _load_text_context(
+    *,
+    text_cache_dir: Path,
+    text_cache_encoder_id: str,
+    text_context_len: int,
+    instruction: str,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     import torch
 
-    cache_path, prompt = _resolve_text_cache_path(args, instruction)
+    cache_path, prompt = _resolve_text_cache_path(
+        text_cache_dir=text_cache_dir,
+        text_cache_encoder_id=text_cache_encoder_id,
+        text_context_len=text_context_len,
+        instruction=instruction,
+    )
     payload = torch.load(str(cache_path), map_location="cpu")
     context = payload["context"]
     context_mask = payload["mask"]
-    if context.shape[0] < args.text_context_len:
-        pad_len = args.text_context_len - int(context.shape[0])
+    if context.shape[0] < text_context_len:
+        pad_len = text_context_len - int(context.shape[0])
         context = torch.cat([context, torch.zeros((pad_len, context.shape[1]), dtype=context.dtype)], dim=0)
         context_mask = torch.cat([context_mask, torch.zeros((pad_len,), dtype=context_mask.dtype)], dim=0)
-    context = context[: args.text_context_len].to(dtype=torch.float16).unsqueeze(0).clone()
-    context_mask = context_mask[: args.text_context_len].to(dtype=torch.bool).unsqueeze(0).clone()
+    context = context[:text_context_len].to(dtype=torch.float16).unsqueeze(0).clone()
+    context_mask = context_mask[:text_context_len].to(dtype=torch.bool).unsqueeze(0).clone()
     context[~context_mask] = 0.0
     context_mask = torch.ones_like(context_mask, dtype=torch.bool)
     metadata = {
@@ -319,29 +334,41 @@ def _normalize_state(state: np.ndarray, stats: dict[str, Any]) -> np.ndarray:
     return np.ascontiguousarray(np.clip((state.reshape(1, -1) - mean) / (std + 1e-8), -5.0, 5.0))
 
 
-def _load_proprio_encoder(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+def _load_proprio_encoder(
+    *,
+    checkpoint: Path,
+    proprio_encoder_cache: Path,
+) -> tuple[dict[str, Any], str]:
     import torch
 
-    cache_path = args.proprio_encoder_cache.expanduser()
+    cache_path = proprio_encoder_cache.expanduser()
     if cache_path.exists():
         return torch.load(str(cache_path), map_location="cpu"), "cached_proprio_encoder"
 
-    checkpoint = torch.load(str(args.checkpoint.expanduser()), map_location="cpu", weights_only=False)
-    payload = {key: value.detach().cpu().clone() for key, value in dict(checkpoint["proprio_encoder"]).items()}
+    checkpoint_payload = torch.load(str(checkpoint.expanduser()), map_location="cpu", weights_only=False)
+    payload = {
+        key: value.detach().cpu().clone()
+        for key, value in dict(checkpoint_payload["proprio_encoder"]).items()
+    }
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(payload, str(cache_path))
     return payload, "extracted_from_checkpoint"
 
 
 def _append_proprio(
-    args: argparse.Namespace,
+    *,
+    checkpoint: Path,
+    proprio_encoder_cache: Path,
     context: np.ndarray,
     context_mask: np.ndarray,
     proprio: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     import torch
 
-    payload, source = _load_proprio_encoder(args)
+    payload, source = _load_proprio_encoder(
+        checkpoint=checkpoint,
+        proprio_encoder_cache=proprio_encoder_cache,
+    )
     weight = payload["weight"].detach().to(dtype=torch.float32).cpu().numpy()
     bias = payload["bias"].detach().to(dtype=torch.float32).cpu().numpy()
     proprio_token = (proprio.astype(np.float32) @ weight.T + bias).astype(np.float16)[:, None, :]
@@ -360,34 +387,99 @@ def _load_action_denorm(stats: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     return np.ascontiguousarray(mean), np.ascontiguousarray(std)
 
 
-def _build_schedule(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray]:
-    u_steps = np.linspace(1.0, 0.0, args.steps + 1, dtype=np.float32)
-    sigma_steps = args.scheduler_shift * u_steps / (1.0 + (args.scheduler_shift - 1.0) * u_steps)
-    timesteps = (sigma_steps[:-1] * float(args.num_train_timesteps)).astype(np.float16)
+def _build_schedule(
+    *,
+    steps: int,
+    scheduler_shift: float,
+    num_train_timesteps: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    u_steps = np.linspace(1.0, 0.0, steps + 1, dtype=np.float32)
+    sigma_steps = scheduler_shift * u_steps / (1.0 + (scheduler_shift - 1.0) * u_steps)
+    timesteps = (sigma_steps[:-1] * float(num_train_timesteps)).astype(np.float16)
     deltas = (sigma_steps[1:] - sigma_steps[:-1]).astype(np.float32)
-    return np.ascontiguousarray(timesteps.reshape(args.steps, 1)), np.ascontiguousarray(deltas)
+    return np.ascontiguousarray(timesteps.reshape(steps, 1)), np.ascontiguousarray(deltas)
 
 
-def prepare_fastwam_request(args: argparse.Namespace) -> PreparedFastWamRequest:
+def prepare_fastwam_request(
+    *,
+    checkpoint: Path,
+    dataset_stats: Path,
+    text_cache_dir: Path,
+    dataset: str | None,
+    sample: Path | None,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    video_backend: str,
+    head_camera_key: str | None,
+    left_camera_key: str | None,
+    right_camera_key: str | None,
+    state_key: str | None,
+    instruction_key: str | None,
+    engine_dir: Path,
+    proprio_encoder_cache: Path,
+    instruction: str | None,
+    text_cache_encoder_id: str,
+    text_context_len: int,
+    steps: int,
+    action_horizon: int,
+    action_dim: int,
+    scheduler_shift: float,
+    num_train_timesteps: int,
+    warmup: int,
+    iters: int,
+    seed: int,
+) -> PreparedFastWamRequest:
     import torch
 
     start = time.perf_counter()
-    sample, sample_instruction, source_metadata = _load_source_sample(args)
-    instruction = args.instruction or sample_instruction
-    stats = _load_dataset_stats(args.dataset_stats)
-    input_image = _build_input_image(sample)
-    context, context_mask, text_metadata = _load_text_context(args, instruction)
-    proprio = _normalize_state(sample["state"], stats)
-    context, context_mask, proprio_source = _append_proprio(args, context, context_mask, proprio)
+    if dataset is not None:
+        source_sample, sample_instruction, source_metadata = _load_lerobot_sample(
+            dataset=dataset,
+            episode_index=episode_index,
+            frame_index=frame_index,
+            revision=revision,
+            video_backend=video_backend,
+            head_camera_key=head_camera_key,
+            left_camera_key=left_camera_key,
+            right_camera_key=right_camera_key,
+            state_key=state_key,
+            instruction_key=instruction_key,
+            instruction=instruction,
+        )
+    else:
+        source_sample, sample_instruction, source_metadata = _load_npz_sample(sample)
 
-    generator = torch.Generator(device="cpu").manual_seed(args.seed)
+    resolved_instruction = instruction or sample_instruction
+    stats = _load_dataset_stats(dataset_stats)
+    input_image = _build_input_image(source_sample)
+    context, context_mask, text_metadata = _load_text_context(
+        text_cache_dir=text_cache_dir,
+        text_cache_encoder_id=text_cache_encoder_id,
+        text_context_len=text_context_len,
+        instruction=resolved_instruction,
+    )
+    proprio = _normalize_state(source_sample["state"], stats)
+    context, context_mask, proprio_source = _append_proprio(
+        checkpoint=checkpoint,
+        proprio_encoder_cache=proprio_encoder_cache,
+        context=context,
+        context_mask=context_mask,
+        proprio=proprio,
+    )
+
+    generator = torch.Generator(device="cpu").manual_seed(seed)
     latents = torch.randn(
-        (1, args.action_horizon, args.action_dim),
+        (1, action_horizon, action_dim),
         generator=generator,
         dtype=torch.float32,
     )
     latents_action = np.ascontiguousarray(latents.numpy().astype(np.float16))
-    timestep_action, scheduler_deltas = _build_schedule(args)
+    timestep_action, scheduler_deltas = _build_schedule(
+        steps=steps,
+        scheduler_shift=scheduler_shift,
+        num_train_timesteps=num_train_timesteps,
+    )
     action_mean, action_std = _load_action_denorm(stats)
     prepare_ms = (time.perf_counter() - start) * 1000.0
 
@@ -401,21 +493,21 @@ def prepare_fastwam_request(args: argparse.Namespace) -> PreparedFastWamRequest:
     metadata = {
         "model": "fastwam",
         "runtime_mode": "python_wrapper_pybind_cpp_runtime",
-        "instruction": instruction,
-        "engine_dir": str(args.engine_dir),
-        "checkpoint": str(args.checkpoint.expanduser().resolve()),
-        "dataset_stats": str(args.dataset_stats.expanduser().resolve()),
-        "steps": args.steps,
-        "warmup": args.warmup,
-        "iters": args.iters,
-        "action_horizon": args.action_horizon,
-        "action_dim": args.action_dim,
-        "seed": args.seed,
+        "instruction": resolved_instruction,
+        "engine_dir": str(engine_dir),
+        "checkpoint": str(checkpoint.expanduser().resolve()),
+        "dataset_stats": str(dataset_stats.expanduser().resolve()),
+        "steps": steps,
+        "warmup": warmup,
+        "iters": iters,
+        "action_horizon": action_horizon,
+        "action_dim": action_dim,
+        "seed": seed,
         "prepare_ms": prepare_ms,
         "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
         "scheduler": {
-            "num_train_timesteps": args.num_train_timesteps,
-            "shift": args.scheduler_shift,
+            "num_train_timesteps": num_train_timesteps,
+            "shift": scheduler_shift,
             "deltas": scheduler_deltas.tolist(),
         },
         "proprio_source": proprio_source,

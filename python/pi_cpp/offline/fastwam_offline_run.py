@@ -31,7 +31,6 @@ def add_fastwam_offline_args(
     parser.add_argument("--episode-index", type=int, default=0)
     parser.add_argument("--frame-index", type=int, default=0)
     parser.add_argument("--revision", default="main")
-    parser.add_argument("--video-backend", default="pyav")
     parser.add_argument("--head-camera-key")
     parser.add_argument("--left-camera-key")
     parser.add_argument("--right-camera-key")
@@ -65,7 +64,18 @@ def main() -> int:
 
     from pi_cpp.offline.runtime import run_fastwam_once
 
-    run = run_fastwam_once(args)
+    run = run_fastwam_once(
+        checkpoint=args.checkpoint,
+        dataset_stats=args.dataset_stats,
+        text_cache_dir=args.text_cache_dir,
+        dataset=args.dataset,
+        sample=args.sample,
+        episode_index=args.episode_index,
+        frame_index=args.frame_index,
+        revision=args.revision,
+        engine_dir=args.engine_dir,
+        instruction=args.instruction,
+    )
     write_outputs(args, run.action, run.metadata)
     print(json.dumps(run.metadata, indent=2, sort_keys=True))
     return run.status_code

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 from pathlib import Path
 import time
@@ -99,26 +98,35 @@ def _task_from_index(item: dict[str, Any], dataset: Any) -> str | None:
     return str(tasks[int(task_index)])
 
 
-def _load_lerobot_sample(args: argparse.Namespace) -> tuple[dict[str, Any], str, Any, Path]:
+def _load_lerobot_sample(
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    video_backend: str,
+    instruction: str | None,
+    instruction_key: str | None,
+) -> tuple[dict[str, Any], str, Any, Path]:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    root = _default_lerobot_root(args.dataset)
-    dataset = LeRobotDataset(
-        args.dataset,
+    root = _default_lerobot_root(dataset)
+    lerobot_dataset = LeRobotDataset(
+        dataset,
         root=root,
-        episodes=[args.episode_index],
-        revision=args.revision,
+        episodes=[episode_index],
+        revision=revision,
         download_videos=True,
-        video_backend=args.video_backend,
+        video_backend=video_backend,
     )
-    item = dataset[args.frame_index]
-    instruction = (
-        args.instruction
-        or _optional_item_text(item, args.instruction_key)
-        or _task_from_index(item, dataset)
+    item = lerobot_dataset[frame_index]
+    resolved_instruction = (
+        instruction
+        or _optional_item_text(item, instruction_key)
+        or _task_from_index(item, lerobot_dataset)
         or ""
     )
-    return item, instruction, dataset, root
+    return item, resolved_instruction, lerobot_dataset, root
 
 
 def _resize_with_pad_chw(image: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -209,19 +217,54 @@ def _tokenize_instruction(model_ref: str, cache_dir: Path | None, revision: str,
     return tokens, masks
 
 
-def prepare_smolvla_request(args: argparse.Namespace) -> PreparedSmolVlaRequest:
+def prepare_smolvla_request(
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    video_backend: str,
+    engine_dir: Path,
+    model_ref: str,
+    model_cache_dir: Path | None,
+    camera1_key: str | None,
+    camera2_key: str | None,
+    camera3_key: str | None,
+    state_key: str | None,
+    instruction_key: str | None,
+    instruction: str | None,
+    state_stats_key: str,
+    action_stats_key: str,
+    image_size: int,
+    steps: int,
+    action_horizon: int,
+    action_dim: int,
+    max_action_dim: int,
+    max_state_dim: int,
+    warmup: int,
+    iters: int,
+    seed: int,
+) -> PreparedSmolVlaRequest:
     import torch
 
     start = time.perf_counter()
-    item, instruction, dataset, root = _load_lerobot_sample(args)
-    image_size = int(args.image_size)
+    item, resolved_instruction, lerobot_dataset, _root = _load_lerobot_sample(
+        dataset=dataset,
+        episode_index=episode_index,
+        frame_index=frame_index,
+        revision=revision,
+        video_backend=video_backend,
+        instruction=instruction,
+        instruction_key=instruction_key,
+    )
+    image_size = int(image_size)
     camera1 = _resize_with_pad_chw(
-        _item_value(item, args.camera1_key, CAMERA1_ALIASES, name="camera1"),
+        _item_value(item, camera1_key, CAMERA1_ALIASES, name="camera1"),
         image_size,
         image_size,
     )
-    camera2_value = _optional_item_value(item, args.camera2_key, CAMERA2_ALIASES)
-    camera3_value = _optional_item_value(item, args.camera3_key, CAMERA3_ALIASES)
+    camera2_value = _optional_item_value(item, camera2_key, CAMERA2_ALIASES)
+    camera3_value = _optional_item_value(item, camera3_key, CAMERA3_ALIASES)
     camera2 = (
         _resize_with_pad_chw(camera2_value, image_size, image_size)
         if camera2_value is not None
@@ -232,15 +275,20 @@ def prepare_smolvla_request(args: argparse.Namespace) -> PreparedSmolVlaRequest:
         if camera3_value is not None
         else _padding_camera(image_size, image_size)
     )
-    state_raw = _item_value(item, args.state_key, STATE_ALIASES, name="state")
-    state = _normalize_vector(state_raw, dataset.meta.stats, args.state_stats_key, args.max_state_dim)
-    action_mean, action_std = _action_denorm(dataset.meta.stats, args.action_stats_key)
-    cache_dir = args.model_cache_dir.expanduser().resolve() if args.model_cache_dir else None
-    language_tokens, language_masks = _tokenize_instruction(args.model_ref, cache_dir, args.revision, instruction)
+    state_raw = _item_value(item, state_key, STATE_ALIASES, name="state")
+    state = _normalize_vector(state_raw, lerobot_dataset.meta.stats, state_stats_key, max_state_dim)
+    action_mean, action_std = _action_denorm(lerobot_dataset.meta.stats, action_stats_key)
+    cache_dir = model_cache_dir.expanduser().resolve() if model_cache_dir else None
+    language_tokens, language_masks = _tokenize_instruction(
+        model_ref,
+        cache_dir,
+        revision,
+        resolved_instruction,
+    )
 
-    generator = torch.Generator(device="cpu").manual_seed(args.seed)
+    generator = torch.Generator(device="cpu").manual_seed(seed)
     x_t = torch.randn(
-        (1, args.action_horizon, args.max_action_dim),
+        (1, action_horizon, max_action_dim),
         generator=generator,
         dtype=torch.float32,
     )
@@ -260,35 +308,35 @@ def prepare_smolvla_request(args: argparse.Namespace) -> PreparedSmolVlaRequest:
     metadata = {
         "model": "smolvla",
         "runtime_mode": "python_wrapper_pybind_cpp_runtime",
-        "dataset": args.dataset,
-        "episode_index": args.episode_index,
-        "frame_index": args.frame_index,
-        "instruction": instruction,
-        "model_ref": args.model_ref,
-        "engine_dir": str(args.engine_dir),
-        "steps": args.steps,
-        "warmup": args.warmup,
-        "iters": args.iters,
-        "action_horizon": args.action_horizon,
-        "action_dim": args.action_dim,
-        "max_action_dim": args.max_action_dim,
-        "max_state_dim": args.max_state_dim,
-        "seed": args.seed,
+        "dataset": dataset,
+        "episode_index": episode_index,
+        "frame_index": frame_index,
+        "instruction": resolved_instruction,
+        "model_ref": model_ref,
+        "engine_dir": str(engine_dir),
+        "steps": steps,
+        "warmup": warmup,
+        "iters": iters,
+        "action_horizon": action_horizon,
+        "action_dim": action_dim,
+        "max_action_dim": max_action_dim,
+        "max_state_dim": max_state_dim,
+        "seed": seed,
         "prepare_ms": prepare_ms,
         "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
         "camera_keys": {
-            "camera1": args.camera1_key or "auto",
-            "camera2": args.camera2_key or "auto",
-            "camera3": args.camera3_key or "auto",
+            "camera1": camera1_key or "auto",
+            "camera2": camera2_key or "auto",
+            "camera3": camera3_key or "auto",
         },
         "camera_present": {
             "camera1": True,
             "camera2": camera2_value is not None,
             "camera3": camera3_value is not None,
         },
-        "state_key": args.state_key or "auto",
-        "instruction_key": args.instruction_key or "auto",
-        "state_stats_key": args.state_stats_key,
-        "action_stats_key": args.action_stats_key,
+        "state_key": state_key or "auto",
+        "instruction_key": instruction_key or "auto",
+        "state_stats_key": state_stats_key,
+        "action_stats_key": action_stats_key,
     }
     return tensors, action_mean, action_std, metadata

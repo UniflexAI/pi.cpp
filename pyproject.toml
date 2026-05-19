@@ -12,6 +12,9 @@ dependencies = [
   "datasets>=2.19",
   "numpy>=1.26,<2",
   "Pillow>=10",
+  "rich>=13.9",
+  "sentencepiece>=0.2",
+  "tyro>=0.9",
 ]
 
 [project.scripts]

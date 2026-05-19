@@ -22,51 +22,35 @@ set(TENSORRT_LIBRARY "" CACHE FILEPATH "TensorRT nvinfer library")
 set(CUDA_RUNTIME_LIBRARY "" CACHE FILEPATH "CUDA runtime library")
 
 find_path(PI_CPP_FOUND_TENSORRT_INCLUDE_DIR NvInfer.h
-  PATHS
+  HINTS
     ${TENSORRT_INCLUDE_DIR}
     $ENV{TENSORRT_INCLUDE_DIR}
-    /usr/include/aarch64-linux-gnu
-    /usr/include
-    /root/wujinlong/nvme/pi_cpp_deps/tensorrt_headers/usr/include/aarch64-linux-gnu
-    /root/wujinlong/nvme/tinyaction_fastwam/deps/sysroot/usr/include/aarch64-linux-gnu
-  NO_DEFAULT_PATH
 )
 find_path(PI_CPP_FOUND_CUDA_INCLUDE_DIR cuda_runtime_api.h
-  PATHS
+  HINTS
     ${CUDA_INCLUDE_DIR}
     $ENV{CUDA_INCLUDE_DIR}
     /usr/local/cuda/include
-    /usr/local/cuda/targets/aarch64-linux/include
-    /root/wujinlong/nvme/tinyaction_fastwam/deps/sysroot/usr/local/cuda-12.6/targets/aarch64-linux/include
-    /root/wujinlong/nvme/llama_gemma2b_bench/cuda-12.6-local/usr/local/cuda-12.6/targets/aarch64-linux/include
-  NO_DEFAULT_PATH
 )
 if(TENSORRT_LIBRARY AND EXISTS "${TENSORRT_LIBRARY}")
   set(PI_CPP_FOUND_TENSORRT_LIBRARY "${TENSORRT_LIBRARY}")
 else()
-  find_file(PI_CPP_FOUND_TENSORRT_LIBRARY
-    NAMES libnvinfer.so libnvinfer.so.10
-    PATHS
+  find_library(PI_CPP_FOUND_TENSORRT_LIBRARY
+    NAMES nvinfer
+    HINTS
       ${TENSORRT_LIBRARY}
       $ENV{TENSORRT_LIBRARY}
-      /lib/aarch64-linux-gnu
-      /usr/lib/aarch64-linux-gnu
-    NO_DEFAULT_PATH
   )
 endif()
 if(CUDA_RUNTIME_LIBRARY AND EXISTS "${CUDA_RUNTIME_LIBRARY}")
   set(PI_CPP_FOUND_CUDA_RUNTIME_LIBRARY "${CUDA_RUNTIME_LIBRARY}")
 else()
-  find_file(PI_CPP_FOUND_CUDA_RUNTIME_LIBRARY
-    NAMES libcudart.so libcudart.so.12
-    PATHS
+  find_library(PI_CPP_FOUND_CUDA_RUNTIME_LIBRARY
+    NAMES cudart
+    HINTS
       ${CUDA_RUNTIME_LIBRARY}
       $ENV{CUDA_RUNTIME_LIBRARY}
       /usr/local/cuda/lib64
-      /usr/local/cuda/targets/aarch64-linux/lib
-      /root/wujinlong/nvme/tinyaction_fastwam/deps/sysroot/usr/local/cuda-12.6/targets/aarch64-linux/lib
-      /root/wujinlong/nvme/llama_gemma2b_bench/cuda-12.6-local/usr/local/cuda-12.6/targets/aarch64-linux/lib
-    NO_DEFAULT_PATH
   )
 endif()
 

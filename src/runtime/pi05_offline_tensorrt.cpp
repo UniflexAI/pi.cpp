@@ -5,7 +5,6 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
-#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,49 +24,34 @@ using runtime::StagePlan;
 using runtime::StageWorkspace;
 
 Status ValidatePi05Request(const Pi05OfflineRequest& request) {
-  if (request.steps <= 0) return Status::InvalidArgument("PI0.5 steps must be positive");
-  if (request.action_dim <= 0) return Status::InvalidArgument("PI0.5 action_dim must be positive");
   if (request.image.data.empty()) return Status::InvalidArgument("PI0.5 request is missing image tensor data");
   if (request.tokens.data.empty()) return Status::InvalidArgument("PI0.5 request is missing tokens tensor data");
   if (request.attention_mask.data.empty()) {
     return Status::InvalidArgument("PI0.5 request is missing attention_mask tensor data");
   }
   if (request.x_t.data.empty()) return Status::InvalidArgument("PI0.5 request is missing x_t tensor data");
-  if (request.action_min.size() < static_cast<std::size_t>(request.action_dim)) {
-    return Status::InvalidArgument("PI0.5 action_min is smaller than action_dim");
-  }
-  if (request.action_max.size() < static_cast<std::size_t>(request.action_dim)) {
-    return Status::InvalidArgument("PI0.5 action_max is smaller than action_dim");
-  }
   return Status::Ok();
 }
 
-Status DecodeAction(const DeviceTensor& x_t,
-                    const Pi05OfflineRequest& request,
-                    cudaStream_t stream,
-                    std::vector<float>* action) {
+Status CopyNormalizedAction(const DeviceTensor& x_t, cudaStream_t stream, std::vector<float>* action) {
   if (x_t.spec.dtype != DType::kFloat32) return Status::InvalidArgument("PI0.5 final x_t must be float32");
   if (x_t.spec.shape.dims.size() != 3) return Status::InvalidArgument("PI0.5 final x_t must have rank 3");
   const int64_t batch = x_t.spec.shape.dims[0];
   const int64_t horizon = x_t.spec.shape.dims[1];
   const int64_t latent_dim = x_t.spec.shape.dims[2];
-  if (request.action_dim > latent_dim) return Status::InvalidArgument("PI0.5 action_dim exceeds x_t latent dim");
+  if (pi05::kDefaultActionDim > latent_dim) return Status::InvalidArgument("PI0.5 action_dim exceeds x_t latent dim");
 
   std::vector<float> normalized(static_cast<std::size_t>(x_t.spec.shape.NumElements()));
   RETURN_IF_ERROR(runtime::CopyDeviceToHost(x_t, normalized.data(), x_t.spec.NumBytes(), stream));
-  RETURN_IF_ERROR(runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed before action decode"));
+  RETURN_IF_ERROR(runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed before action copy"));
 
-  action->assign(static_cast<std::size_t>(batch * horizon * request.action_dim), 0.0F);
+  action->assign(static_cast<std::size_t>(batch * horizon * pi05::kDefaultActionDim), 0.0F);
   for (int64_t b = 0; b < batch; ++b) {
     for (int64_t t = 0; t < horizon; ++t) {
-      for (int d = 0; d < request.action_dim; ++d) {
+      for (int d = 0; d < pi05::kDefaultActionDim; ++d) {
         const auto raw_index = static_cast<std::size_t>((b * horizon + t) * latent_dim + d);
-        const auto out_index = static_cast<std::size_t>((b * horizon + t) * request.action_dim + d);
-        float denom = request.action_max[static_cast<std::size_t>(d)] -
-                      request.action_min[static_cast<std::size_t>(d)];
-        if (denom == 0.0F) denom = std::numeric_limits<float>::epsilon();
-        (*action)[out_index] =
-            (normalized[raw_index] + 1.0F) * 0.5F * denom + request.action_min[static_cast<std::size_t>(d)];
+        const auto out_index = static_cast<std::size_t>((b * horizon + t) * pi05::kDefaultActionDim + d);
+        (*action)[out_index] = normalized[raw_index];
       }
     }
   }
@@ -90,7 +74,6 @@ Status RunPi05Stages(TrtEngine& prefix_embed,
                      std::size_t suffix_x_t_input_index,
                      std::size_t suffix_x_t_next_output_index,
                      cudaStream_t stream,
-                     const Pi05OfflineRequest& request,
                      Pi05RunResult* result) {
   RETURN_IF_ERROR(timers->prefix_embed.Start(stream));
   RETURN_IF_ERROR(runtime::RunStage(prefix_embed, prefix_embed_plan, prefix_embed_workspace, stream));
@@ -100,14 +83,14 @@ Status RunPi05Stages(TrtEngine& prefix_embed,
   RETURN_IF_ERROR(runtime::RunStage(prefix_lm, prefix_lm_plan, prefix_lm_workspace, stream));
   RETURN_IF_ERROR(timers->prefix_lm.Stop(stream));
 
-  RETURN_IF_ERROR(runtime::SetFloat32Scalar(dt, request.dt, stream));
+  RETURN_IF_ERROR(runtime::SetFloat32Scalar(dt, pi05::kDefaultDt, stream));
 
   DeviceTensor* current_x_t = &(*x_t_buffers)[0];
   DeviceTensor* next_x_t = &(*x_t_buffers)[1];
 
   RETURN_IF_ERROR(timers->suffix_loop.Start(stream));
-  for (int step = 0; step < request.steps; ++step) {
-    RETURN_IF_ERROR(runtime::SetFloat32Scalar(timestep, 1.0F + static_cast<float>(step) * request.dt, stream));
+  for (int step = 0; step < pi05::kDefaultDenoiseSteps; ++step) {
+    RETURN_IF_ERROR(runtime::SetFloat32Scalar(timestep, 1.0F + static_cast<float>(step) * pi05::kDefaultDt, stream));
 
     suffix_step_plan->input_views[suffix_x_t_input_index] = current_x_t->view();
     suffix_step_workspace->output_views[suffix_x_t_next_output_index] = next_x_t->view();
@@ -117,11 +100,10 @@ Status RunPi05Stages(TrtEngine& prefix_embed,
   }
   RETURN_IF_ERROR(timers->suffix_loop.Stop(stream));
 
-  RETURN_IF_ERROR(DecodeAction(*current_x_t, request, stream, &result->action));
+  RETURN_IF_ERROR(CopyNormalizedAction(*current_x_t, stream, &result->action));
   RETURN_IF_ERROR(timers->prefix_embed.ElapsedMs(&result->prefix_embed_ms));
   RETURN_IF_ERROR(timers->prefix_lm.ElapsedMs(&result->prefix_lm_ms));
   RETURN_IF_ERROR(timers->suffix_loop.ElapsedMs(&result->suffix_loop_ms));
-  result->action_shape = {current_x_t->spec.shape.dims[0], current_x_t->spec.shape.dims[1], request.action_dim};
   return Status::Ok();
 }
 
@@ -245,18 +227,12 @@ Status Pi05OfflineRunner::RunOnce(const Pi05OfflineRequest& request, Pi05RunResu
   Status status = RunPi05Stages(prefix_embed_, prefix_lm_, suffix_step_, &x_t_buffers_, &timestep_, &dt_,
                                 &prefix_embed_plan_, &prefix_lm_plan_, &suffix_step_plan_, &prefix_embed_workspace_,
                                 &prefix_lm_workspace_, &suffix_step_workspace_, &timers_, suffix_x_t_input_index_,
-                                suffix_x_t_next_output_index_, stream_.get(), request, result);
+                                suffix_x_t_next_output_index_, stream_.get(), result);
   if (status.ok()) status = stream_.Synchronize();
   result->infer_ms = runtime::ElapsedMs(start);
   return status;
 }
 
 double Pi05OfflineRunner::load_ms() const { return load_ms_; }
-
-Status RunPi05Once(const std::filesystem::path& engine_dir, const Pi05OfflineRequest& request, Pi05RunResult* result) {
-  Pi05OfflineRunner runner(engine_dir);
-  RETURN_IF_ERROR(runner.Load());
-  return runner.RunOnce(request, result);
-}
 
 }  // namespace pi_cpp

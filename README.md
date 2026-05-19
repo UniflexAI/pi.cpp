@@ -4,31 +4,59 @@ C++/TensorRT runtime for robot policies.
 
 ## Runtime Interface
 
-`picpp latency` reports one-sample offline latency. `picpp eval` reports latency
-and action MSE over LeRobot samples through the Python wrapper -> pybind -> C++
+`picpp latency` reports PI0.5 wrapper latency. `picpp eval` reports latency and
+action MSE over LeRobot samples through the Python wrapper -> pybind -> C++
 TensorRT runtime path.
 
 ```bash
-uv run picpp latency --model pi05 \
-  --dataset lerobot/aloha_sim_transfer_cube_human \
-  --engine-dir assets/pi05_aloha/engines \
-  --warmup 3 \
-  --iters 10
+uv run picpp latency --model pi05
 
 uv run picpp eval --model pi05 \
   --dataset lerobot/aloha_sim_transfer_cube_human \
   --engine-dir assets/pi05_aloha/engines \
   --num-samples 10 \
-  --warmup 1 \
-  --iters 1 \
   --output-json out/pi05_eval.json
 ```
+
+## PI0.5 Latency Path
+
+The current PI0.5 latency path is:
+
+```text
+uv run picpp latency --model pi05
+  -> python/pi_cpp/cli.py
+  -> python/pi_cpp/commands/latency.py
+  -> python/pi_cpp/runner_wrapper.py
+  -> pybind Pi05OfflineRunner.run_once(tensors)
+  -> C++ Pi05OfflineRunner::RunOnce
+  -> TensorRT prefix_embed / prefix_lm / suffix_step
+```
+
+`picpp latency --model pi05` is a smoke latency command for the OpenPI PI0.5
+wrapper. It uses random three-camera images, zero robot state, and the default
+prompt, then runs 10 warmup iterations and averages 10 measured iterations.
+
+The model package is convention-based:
+
+```text
+assets/pi05_aloha/
+  engines/
+    prefix_embed.engine
+    prefix_lm.engine
+    suffix_step.engine
+  tokenizer.model
+  norm_stats.json
+```
+
+`tokenizer.model` and `norm_stats.json` are read by the Python wrapper. The C++
+runtime receives only tensors and returns the normalized action chunk; action
+unnormalization and ALOHA postprocessing stay in Python.
 
 ## AGX 10-Sample Eval
 
 The table below is from an NVIDIA AGX Orin Developer Kit with MAXN locked
 clocks, FP16 TensorRT engines, LeRobot-format samples, 10 steps, and
-`picpp eval --num-samples 10`. Runtime latency is TensorRT inference latency
+`picpp eval --model pi05 --num-samples 10`. Runtime latency is TensorRT inference latency
 only. Python preprocess time is reported separately from the Python wrapper's
 `prepare_ms`; it covers dataset sample loading after selection,
 image/text/state preprocessing, and request packing. One-time engine load is

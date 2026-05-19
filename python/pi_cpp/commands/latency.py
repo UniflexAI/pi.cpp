@@ -1,0 +1,63 @@
+"""PI0.5 latency command implementation for the pi.cpp CLI."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+from rich.console import Console
+
+console = Console()
+
+WARMUP_ITERS = 10
+MEASURE_ITERS = 10
+SEED = 1234
+
+
+def _mean(values: list[float]) -> float:
+    return float(sum(values) / len(values))
+
+
+def run_latency(*, model_dir: Path | None, prompt: str) -> int:
+    import pi_cpp as picpp
+
+    rng = np.random.default_rng(SEED)
+    images = [rng.random((3, 224, 224), dtype=np.float32) for _ in range(3)]
+    state = np.zeros(14, dtype=np.float32)
+
+    runner = picpp.build_pi05_runner(model_dir=model_dir)
+
+    for _ in range(WARMUP_ITERS):
+        runner.run_once(images=images, prompt=prompt, state=state)
+
+    actions = None
+    wrapper_ms = []
+    stage_ms: dict[str, list[float]] = {
+        "infer_ms": [],
+        "prefix_embed_ms": [],
+        "prefix_lm_ms": [],
+        "suffix_loop_ms": [],
+    }
+    for _ in range(MEASURE_ITERS):
+        start = perf_counter()
+        actions = runner.run_once(images=images, prompt=prompt, state=state)
+        wrapper_ms.append((perf_counter() - start) * 1000.0)
+        for key in stage_ms:
+            stage_ms[key].append(float(runner.metadata[key]))
+
+    if actions is None:
+        raise RuntimeError("latency measurement did not run")
+
+    metadata = dict(runner.metadata)
+    metadata["command"] = "latency"
+    metadata["model"] = "pi05"
+    metadata["warmup"] = WARMUP_ITERS
+    metadata["iters"] = MEASURE_ITERS
+    metadata["output_shape"] = list(actions.shape)
+    metadata["wrapper_ms"] = _mean(wrapper_ms)
+    for key, values in stage_ms.items():
+        metadata[key] = _mean(values)
+
+    console.print_json(data=metadata)
+    return 0

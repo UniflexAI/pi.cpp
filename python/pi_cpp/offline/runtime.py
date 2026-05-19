@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import argparse
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -14,6 +14,8 @@ from pi_cpp.offline.common import action_from_result, mean, percentile
 from pi_cpp.offline.fastwam_inputs import prepare_fastwam_request
 from pi_cpp.offline.pi05_inputs import prepare_dataset_request
 from pi_cpp.offline.smolvla_inputs import prepare_smolvla_request
+
+PI05_ACTION_SHAPE = (1, 50, 14)
 
 
 @dataclass
@@ -68,7 +70,11 @@ def _finalize_result(
 
     merged = dict(metadata)
     merged.update(result_metadata)
-    action, finite = action_from_result(result, merged)
+    if model == "pi05":
+        action = np.asarray(result.action, dtype=np.float32).reshape(PI05_ACTION_SHAPE)
+        finite = bool(action.size > 0 and np.isfinite(action).all())
+    else:
+        action, finite = action_from_result(result, merged)
     merged["offline_wrapper_ms"] = wrapper_ms
     merged["finite"] = finite
     merged["output_semantics"] = "postprocessed_robot_action_chunk"
@@ -99,20 +105,54 @@ def _run_iterations(
     return result, timing
 
 
-def run_pi05_once(args: argparse.Namespace, runner: Pi05OfflineRunner | None = None) -> OfflineRun:
-    tensors, action_min, action_max, metadata = prepare_dataset_request(args)
+def _decode_minmax_action(result: Any, action_min: np.ndarray, action_max: np.ndarray) -> None:
+    normalized = np.asarray(result.action, dtype=np.float32).reshape(PI05_ACTION_SHAPE)
+    action_dim = normalized.shape[-1]
+    mins = np.asarray(action_min, dtype=np.float32)[:action_dim]
+    maxs = np.asarray(action_max, dtype=np.float32)[:action_dim]
+    decoded = (normalized + 1.0) * 0.5 * (maxs - mins) + mins
+    result.action[:] = decoded.reshape(-1).astype(np.float32).tolist()
+
+
+def run_pi05_once(
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    engine_dir: Path,
+    model_ref: str | None,
+    revision: str,
+) -> OfflineRun:
+    steps = 10
+    warmup = 0
+    iters = 1
+    tensors, action_min, action_max, metadata = prepare_dataset_request(
+        dataset=dataset,
+        episode_index=episode_index,
+        frame_index=frame_index,
+        engine_dir=engine_dir,
+        model_ref=model_ref,
+        default_model_ref="lerobot/pi05_base",
+        tokenizer="t5-small",
+        revision=revision,
+        device="cuda",
+        steps=steps,
+        warmup=warmup,
+        iters=iters,
+        seed=1234,
+    )
     wrapper_start = time.perf_counter()
-    active_runner = runner or Pi05OfflineRunner(args.engine_dir)
-    load_ms = 0.0 if runner else active_runner.load()
+    active_runner = Pi05OfflineRunner(engine_dir)
+    active_runner.load()
+    load_ms = active_runner.load_ms
 
     result, timing = _run_iterations(
         model="pi05",
-        result_fn=lambda: active_runner.run_once(
-            tensors, action_min, action_max, args.steps, metadata["action_dim"]
-        ),
-        warmup=args.warmup,
-        iters=args.iters,
+        result_fn=lambda: active_runner.run_once(tensors),
+        warmup=warmup,
+        iters=iters,
     )
+    _decode_minmax_action(result, action_min, action_max)
     wrapper_ms = (time.perf_counter() - wrapper_start) * 1000.0
     return _finalize_result(
         model="pi05",
@@ -124,11 +164,56 @@ def run_pi05_once(args: argparse.Namespace, runner: Pi05OfflineRunner | None = N
     )
 
 
-def run_fastwam_once(args: argparse.Namespace, runner: FastWamOfflineRunner | None = None) -> OfflineRun:
-    tensors, scheduler_deltas, action_mean, action_std, metadata = prepare_fastwam_request(args)
+def run_fastwam_once(
+    *,
+    checkpoint: Path,
+    dataset_stats: Path,
+    text_cache_dir: Path,
+    dataset: str | None,
+    sample: Path | None,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    engine_dir: Path,
+    instruction: str | None,
+) -> OfflineRun:
+    action_dim = 14
+    steps = 10
+    warmup = 0
+    iters = 1
+    tensors, scheduler_deltas, action_mean, action_std, metadata = prepare_fastwam_request(
+        checkpoint=checkpoint,
+        dataset_stats=dataset_stats,
+        text_cache_dir=text_cache_dir,
+        dataset=dataset,
+        sample=sample,
+        episode_index=episode_index,
+        frame_index=frame_index,
+        revision=revision,
+        video_backend="pyav",
+        head_camera_key=None,
+        left_camera_key=None,
+        right_camera_key=None,
+        state_key=None,
+        instruction_key=None,
+        engine_dir=engine_dir,
+        proprio_encoder_cache=Path("artifacts/fastwam/proprio_encoder.pt"),
+        instruction=instruction,
+        text_cache_encoder_id="wan22ti2v5b",
+        text_context_len=128,
+        steps=steps,
+        action_horizon=32,
+        action_dim=action_dim,
+        scheduler_shift=5.0,
+        num_train_timesteps=1000,
+        warmup=warmup,
+        iters=iters,
+        seed=1234,
+    )
     wrapper_start = time.perf_counter()
-    active_runner = runner or FastWamOfflineRunner(args.engine_dir)
-    load_ms = 0.0 if runner else active_runner.load()
+    active_runner = FastWamOfflineRunner(engine_dir)
+    active_runner.load()
+    load_ms = active_runner.load_ms
 
     result, timing = _run_iterations(
         model="fastwam",
@@ -137,11 +222,11 @@ def run_fastwam_once(args: argparse.Namespace, runner: FastWamOfflineRunner | No
             scheduler_deltas,
             action_mean,
             action_std,
-            args.steps,
-            args.action_dim,
+            steps,
+            action_dim,
         ),
-        warmup=args.warmup,
-        iters=args.iters,
+        warmup=warmup,
+        iters=iters,
     )
     wrapper_ms = (time.perf_counter() - wrapper_start) * 1000.0
     return _finalize_result(
@@ -154,19 +239,59 @@ def run_fastwam_once(args: argparse.Namespace, runner: FastWamOfflineRunner | No
     )
 
 
-def run_smolvla_once(args: argparse.Namespace, runner: SmolVlaOfflineRunner | None = None) -> OfflineRun:
-    tensors, action_mean, action_std, metadata = prepare_smolvla_request(args)
+def run_smolvla_once(
+    *,
+    dataset: str,
+    episode_index: int,
+    frame_index: int,
+    revision: str,
+    engine_dir: Path,
+    model_ref: str,
+    instruction: str | None,
+) -> OfflineRun:
+    action_dim = 6
+    steps = 10
+    warmup = 0
+    iters = 1
+    tensors, action_mean, action_std, metadata = prepare_smolvla_request(
+        dataset=dataset,
+        episode_index=episode_index,
+        frame_index=frame_index,
+        revision=revision,
+        video_backend="pyav",
+        engine_dir=engine_dir,
+        model_ref=model_ref,
+        model_cache_dir=None,
+        camera1_key=None,
+        camera2_key=None,
+        camera3_key=None,
+        state_key=None,
+        instruction_key=None,
+        instruction=instruction,
+        state_stats_key="observation.state",
+        action_stats_key="action",
+        image_size=512,
+        steps=steps,
+        action_horizon=50,
+        action_dim=action_dim,
+        max_action_dim=32,
+        max_state_dim=32,
+        warmup=warmup,
+        iters=iters,
+        seed=1234,
+    )
     wrapper_start = time.perf_counter()
-    active_runner = runner or SmolVlaOfflineRunner(args.engine_dir)
-    load_ms = 0.0 if runner else active_runner.load()
+    active_runner = SmolVlaOfflineRunner(engine_dir)
+    active_runner.load()
+    load_ms = active_runner.load_ms
 
     result, timing = _run_iterations(
         model="smolvla",
         result_fn=lambda: active_runner.run_once(
-            tensors, action_mean, action_std, args.steps, args.action_dim
+            tensors, action_mean, action_std, steps, action_dim
         ),
-        warmup=args.warmup,
-        iters=args.iters,
+        warmup=warmup,
+        iters=iters,
     )
     wrapper_ms = (time.perf_counter() - wrapper_start) * 1000.0
     return _finalize_result(

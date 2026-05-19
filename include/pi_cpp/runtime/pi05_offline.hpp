@@ -9,7 +9,6 @@
 #include "pi_cpp/core/host_tensor.hpp"
 #include "pi_cpp/core/status.hpp"
 #include "pi_cpp/core/trt_engine.hpp"
-#include "pi_cpp/runtime/pi05_contract.hpp"
 #include "pi_cpp/runtime/utils/tensorrt_runtime.hpp"
 
 namespace pi_cpp {
@@ -27,11 +26,6 @@ struct Pi05OfflineRequest {
   HostTensor tokens;
   HostTensor attention_mask;
   HostTensor x_t;
-  std::vector<float> action_min;
-  std::vector<float> action_max;
-  int action_dim = pi05::kDefaultActionDim;
-  int steps = pi05::kDefaultDenoiseSteps;
-  float dt = pi05::kDefaultDt;
 };
 
 struct Pi05RunResult {
@@ -40,7 +34,6 @@ struct Pi05RunResult {
   double prefix_embed_ms = 0.0;
   double prefix_lm_ms = 0.0;
   double suffix_loop_ms = 0.0;
-  std::vector<int64_t> action_shape;
   std::vector<float> action;
 };
 
@@ -82,7 +75,5 @@ class Pi05OfflineRunner {
   std::size_t suffix_x_t_input_index_ = 0;
   std::size_t suffix_x_t_next_output_index_ = 0;
 };
-
-Status RunPi05Once(const std::filesystem::path& engine_dir, const Pi05OfflineRequest& request, Pi05RunResult* result);
 
 }  // namespace pi_cpp
