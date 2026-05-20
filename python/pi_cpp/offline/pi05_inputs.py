@@ -102,14 +102,17 @@ def prepare_dataset_request(
         batch = preprocessor(raw_batch)
         image_key = next(iter(config.image_features))
         image = batch[image_key].to(torch.float32).contiguous()
-        tokens = batch[OBS_LANGUAGE_TOKENS].contiguous()
-        attention_mask = batch[OBS_LANGUAGE_ATTENTION_MASK].contiguous()
+        if image.ndim != 5:
+            raise ValueError(f"PI0.5 image must be [B,N,3,H,W], got {tuple(image.shape)}")
+        image_mask = torch.ones((image.shape[0], image.shape[1]), dtype=torch.bool, device=image.device).contiguous()
+        tokenized_prompt = batch[OBS_LANGUAGE_TOKENS].contiguous()
+        tokenized_prompt_mask = batch[OBS_LANGUAGE_ATTENTION_MASK].contiguous()
         x_t = torch.normal(
             mean=0.0,
             std=1.0,
-            size=(tokens.shape[0], config.chunk_size, config.max_action_dim),
+            size=(tokenized_prompt.shape[0], config.chunk_size, config.max_action_dim),
             dtype=torch.float32,
-            device=tokens.device,
+            device=tokenized_prompt.device,
         ).contiguous()
     prepare_ms = (time.perf_counter() - start) * 1000.0
 
@@ -120,8 +123,9 @@ def prepare_dataset_request(
 
     tensors = {
         "image": _tensor_to_numpy(image),
-        "tokens": _tensor_to_numpy(tokens),
-        "attention_mask": _tensor_to_numpy(attention_mask),
+        "image_mask": _tensor_to_numpy(image_mask),
+        "tokenized_prompt": _tensor_to_numpy(tokenized_prompt),
+        "tokenized_prompt_mask": _tensor_to_numpy(tokenized_prompt_mask),
         "x_t": _tensor_to_numpy(x_t),
     }
     metadata = {

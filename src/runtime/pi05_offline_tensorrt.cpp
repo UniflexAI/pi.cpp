@@ -25,9 +25,14 @@ using runtime::StageWorkspace;
 
 Status ValidatePi05Request(const Pi05OfflineRequest& request) {
   if (request.image.data.empty()) return Status::InvalidArgument("PI0.5 request is missing image tensor data");
-  if (request.tokens.data.empty()) return Status::InvalidArgument("PI0.5 request is missing tokens tensor data");
-  if (request.attention_mask.data.empty()) {
-    return Status::InvalidArgument("PI0.5 request is missing attention_mask tensor data");
+  if (request.image_mask.data.empty()) {
+    return Status::InvalidArgument("PI0.5 request is missing image_mask tensor data");
+  }
+  if (request.tokenized_prompt.data.empty()) {
+    return Status::InvalidArgument("PI0.5 request is missing tokenized_prompt tensor data");
+  }
+  if (request.tokenized_prompt_mask.data.empty()) {
+    return Status::InvalidArgument("PI0.5 request is missing tokenized_prompt_mask tensor data");
   }
   if (request.x_t.data.empty()) return Status::InvalidArgument("PI0.5 request is missing x_t tensor data");
   return Status::Ok();
@@ -136,18 +141,21 @@ Status Pi05OfflineRunner::Load() {
   RETURN_IF_ERROR(stream_.Init());
 
   const auto* image_spec = FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputImage);
-  const auto* tokens_spec = FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputTokens);
-  const auto* attention_mask_spec = FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputAttentionMask);
+  const auto* image_mask_spec = FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputImageMask);
+  const auto* tokenized_prompt_spec = FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputTokenizedPrompt);
+  const auto* tokenized_prompt_mask_spec =
+      FindTensorSpec(prefix_embed_.inputs(), pi05::kPrefixEmbedInputTokenizedPromptMask);
   const auto* x_t_spec = FindTensorSpec(suffix_step_.inputs(), pi05::kSuffixStepInputXT);
   const auto* timestep_spec = FindTensorSpec(suffix_step_.inputs(), pi05::kSuffixStepInputTimestep);
   const auto* dt_spec = FindTensorSpec(suffix_step_.inputs(), pi05::kSuffixStepInputDt);
-  if (image_spec == nullptr || tokens_spec == nullptr || attention_mask_spec == nullptr || x_t_spec == nullptr ||
-      timestep_spec == nullptr || dt_spec == nullptr) {
+  if (image_spec == nullptr || image_mask_spec == nullptr || tokenized_prompt_spec == nullptr ||
+      tokenized_prompt_mask_spec == nullptr || x_t_spec == nullptr || timestep_spec == nullptr || dt_spec == nullptr) {
     return Status::InvalidArgument("PI0.5 engine tensor contract is missing a required input tensor");
   }
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*image_spec, &image_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*tokens_spec, &tokens_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*attention_mask_spec, &attention_mask_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*image_mask_spec, &image_mask_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*tokenized_prompt_spec, &tokenized_prompt_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*tokenized_prompt_mask_spec, &tokenized_prompt_mask_));
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*x_t_spec, &x_t_buffers_[0]));
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*x_t_spec, &x_t_buffers_[1]));
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*timestep_spec, &timestep_));
@@ -155,8 +163,11 @@ Status Pi05OfflineRunner::Load() {
 
   RETURN_IF_ERROR(runtime::PrepareStagePlan(prefix_embed_, &prefix_embed_plan_));
   RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputImage, image_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputTokens, tokens_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputAttentionMask, attention_mask_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputImageMask, image_mask_));
+  RETURN_IF_ERROR(
+      runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputTokenizedPrompt, tokenized_prompt_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, pi05::kPrefixEmbedInputTokenizedPromptMask,
+                                          tokenized_prompt_mask_));
 
   RETURN_IF_ERROR(runtime::PrepareStagePlan(prefix_lm_, &prefix_lm_plan_));
 
@@ -219,8 +230,9 @@ Status Pi05OfflineRunner::RunOnce(const Pi05OfflineRequest& request, Pi05RunResu
 
   RETURN_IF_ERROR(ValidatePi05Request(request));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.image, &image_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.tokens, &tokens_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.attention_mask, &attention_mask_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.image_mask, &image_mask_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.tokenized_prompt, &tokenized_prompt_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.tokenized_prompt_mask, &tokenized_prompt_mask_, stream_.get()));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.x_t, &x_t_buffers_[0], stream_.get()));
 
   auto start = std::chrono::steady_clock::now();

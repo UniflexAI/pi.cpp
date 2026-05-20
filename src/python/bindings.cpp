@@ -157,8 +157,11 @@ PYBIND11_MODULE(_native, m) {
       .def("run_once", [](pi_cpp::Pi05OfflineRunner& runner, const py::dict& tensors) {
         pi_cpp::Pi05OfflineRequest request;
         request.image = HostTensorFromArray("image", DictArray(tensors, "image"));
-        request.tokens = HostTensorFromArray("tokens", DictArray(tensors, "tokens"));
-        request.attention_mask = HostTensorFromArray("attention_mask", DictArray(tensors, "attention_mask"));
+        request.image_mask = HostTensorFromArray("image_mask", DictArray(tensors, "image_mask"));
+        request.tokenized_prompt =
+            HostTensorFromArray("tokenized_prompt", DictArray(tensors, "tokenized_prompt"));
+        request.tokenized_prompt_mask =
+            HostTensorFromArray("tokenized_prompt_mask", DictArray(tensors, "tokenized_prompt_mask"));
         request.x_t = HostTensorFromArray("x_t", DictArray(tensors, "x_t"));
         pi_cpp::Pi05RunResult result;
         ThrowIfError(runner.RunOnce(request, &result));

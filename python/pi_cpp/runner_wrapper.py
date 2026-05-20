@@ -70,7 +70,6 @@ class Pi05RunnerWrapper:
             expected_shape = (3, height, width)
             if array.shape != expected_shape:
                 raise ValueError(f"{camera_key} image must have shape {expected_shape}, got {array.shape}")
-            array = np.moveaxis(array, 0, -1)
 
             if array.dtype == np.uint8:
                 array = array.astype(np.float32) * (2.0 / 255.0) - 1.0
@@ -86,6 +85,9 @@ class Pi05RunnerWrapper:
             prepared.append(array)
 
         return np.ascontiguousarray(np.stack(prepared, axis=0)[None], dtype=np.float32)
+
+    def _prepare_image_mask(self) -> np.ndarray:
+        return np.ones((1, len(PI05_CAMERA_KEYS)), dtype=np.bool_)
 
     def _joint_flip_mask(self) -> np.ndarray:
         return np.asarray([1, -1, -1, 1, 1, 1, 1, 1, -1, -1, 1, 1, 1, 1], dtype=np.float32)
@@ -114,7 +116,7 @@ class Pi05RunnerWrapper:
         q99 = np.asarray(stats["q99"], dtype=np.float32)[: value.shape[-1]]
         return (value - q01) / (q99 - q01 + 1e-6) * 2.0 - 1.0
 
-    def _prepare_tokens(self, prompt: str, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _prepare_tokenized_prompt(self, prompt: str, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         if not prompt:
             raise ValueError("pi05 prompt must be non-empty")
         cleaned_text = prompt.strip().replace("_", " ").replace("\n", " ")
@@ -134,7 +136,7 @@ class Pi05RunnerWrapper:
             mask = [True] * PI05_TOKEN_LENGTH
 
         return (
-            np.ascontiguousarray(np.asarray(tokens, dtype=np.int32)[None]),
+            np.ascontiguousarray(np.asarray(tokens, dtype=np.int64)[None]),
             np.ascontiguousarray(np.asarray(mask, dtype=np.bool_)[None]),
         )
 
@@ -170,17 +172,19 @@ class Pi05RunnerWrapper:
         if state is None:
             raise ValueError("pi05 run_once requires state")
 
-        image = self._prepare_images(images)
+        images_array = self._prepare_images(images)
+        image_mask = self._prepare_image_mask()
         state_array = self._prepare_state(state)
-        tokens, attention_mask = self._prepare_tokens(prompt, state_array)
+        tokenized_prompt, tokenized_prompt_mask = self._prepare_tokenized_prompt(prompt, state_array)
 
         x_t = np.random.normal(
             size=(1, PI05_ACTION_HORIZON, PI05_MAX_ACTION_DIM)
         ).astype(np.float32)
         tensors = {
-            "image": image,
-            "tokens": tokens,
-            "attention_mask": attention_mask,
+            "image": images_array,
+            "image_mask": image_mask,
+            "tokenized_prompt": tokenized_prompt,
+            "tokenized_prompt_mask": tokenized_prompt_mask,
             "x_t": np.ascontiguousarray(x_t),
         }
         result = self._runner.run_once(tensors)

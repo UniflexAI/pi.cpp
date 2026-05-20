@@ -16,8 +16,9 @@ inline constexpr std::string_view kPrefixLmEngine = "prefix_lm.engine";
 inline constexpr std::string_view kSuffixStepEngine = "suffix_step.engine";
 
 inline constexpr std::string_view kPrefixEmbedInputImage = "image";
-inline constexpr std::string_view kPrefixEmbedInputTokens = "tokens";
-inline constexpr std::string_view kPrefixEmbedInputAttentionMask = "attention_mask";
+inline constexpr std::string_view kPrefixEmbedInputImageMask = "image_mask";
+inline constexpr std::string_view kPrefixEmbedInputTokenizedPrompt = "tokenized_prompt";
+inline constexpr std::string_view kPrefixEmbedInputTokenizedPromptMask = "tokenized_prompt_mask";
 
 inline constexpr std::string_view kPrefixEmbedOutputPrefixEmbs = "prefix_embs";
 inline constexpr std::string_view kPrefixEmbedOutputPrefixPositionIds = "prefix_position_ids";

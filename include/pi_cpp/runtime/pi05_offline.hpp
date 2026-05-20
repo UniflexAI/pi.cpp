@@ -23,8 +23,9 @@ struct Pi05StageTimers {
 
 struct Pi05OfflineRequest {
   HostTensor image;
-  HostTensor tokens;
-  HostTensor attention_mask;
+  HostTensor image_mask;
+  HostTensor tokenized_prompt;
+  HostTensor tokenized_prompt_mask;
   HostTensor x_t;
 };
 
@@ -67,8 +68,9 @@ class Pi05OfflineRunner {
   Pi05StageTimers timers_;
   runtime::CudaStream stream_;
   runtime::DeviceTensor image_;
-  runtime::DeviceTensor tokens_;
-  runtime::DeviceTensor attention_mask_;
+  runtime::DeviceTensor image_mask_;
+  runtime::DeviceTensor tokenized_prompt_;
+  runtime::DeviceTensor tokenized_prompt_mask_;
   std::array<runtime::DeviceTensor, 2> x_t_buffers_;
   runtime::DeviceTensor timestep_;
   runtime::DeviceTensor dt_;
