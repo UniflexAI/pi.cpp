@@ -34,10 +34,12 @@ def run_latency(*, model_dir: Path | None, prompt: str) -> int:
     actions = None
     wrapper_ms = []
     stage_ms: dict[str, list[float]] = {
+        "preprocess_ms": [],
         "infer_ms": [],
         "prefix_embed_ms": [],
         "prefix_lm_ms": [],
         "suffix_loop_ms": [],
+        "postprocess_ms": [],
     }
     for _ in range(MEASURE_ITERS):
         start = perf_counter()

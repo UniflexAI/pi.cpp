@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -172,6 +173,7 @@ class Pi05RunnerWrapper:
         if state is None:
             raise ValueError("pi05 run_once requires state")
 
+        preprocess_start = perf_counter()
         images_array = self._prepare_images(images)
         image_mask = self._prepare_image_mask()
         state_array = self._prepare_state(state)
@@ -187,15 +189,21 @@ class Pi05RunnerWrapper:
             "tokenized_prompt_mask": tokenized_prompt_mask,
             "x_t": np.ascontiguousarray(x_t),
         }
+        preprocess_ms = (perf_counter() - preprocess_start) * 1000.0
         result = self._runner.run_once(tensors)
+        postprocess_start = perf_counter()
+        actions = self._postprocess_actions(result.action, state_array)
+        postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
         self.metadata = {
             "model": "pi05",
             "model_dir": str(self.model_dir),
             "engine_dir": str(self.engine_dir),
             "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+            "preprocess_ms": preprocess_ms,
+            "postprocess_ms": postprocess_ms,
             **result.to_dict(),
         }
-        return self._postprocess_actions(result.action, state_array)
+        return actions
 
 
 def build_pi05_runner(
