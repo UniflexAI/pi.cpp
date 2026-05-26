@@ -81,6 +81,14 @@ py::dict ResultToDict(const pi_cpp::Pi05RunResult& result) {
   return out;
 }
 
+py::dict InputShapesToDict(const pi_cpp::Pi05OfflineRunner& runner) {
+  py::dict out;
+  for (const auto& spec : runner.input_specs()) {
+    out[py::str(spec.name)] = spec.shape.dims;
+  }
+  return out;
+}
+
 py::dict ResultToDict(const pi_cpp::FastWamRunResult& result) {
   py::dict out;
   out["load_ms"] = result.load_ms;
@@ -154,6 +162,7 @@ PYBIND11_MODULE(_native, m) {
         ThrowIfError(runner.Load());
       })
       .def_property_readonly("load_ms", &pi_cpp::Pi05OfflineRunner::load_ms)
+      .def("input_shapes", &InputShapesToDict)
       .def("run_once", [](pi_cpp::Pi05OfflineRunner& runner, const py::dict& tensors) {
         pi_cpp::Pi05OfflineRequest request;
         request.image = HostTensorFromArray("image", DictArray(tensors, "image"));

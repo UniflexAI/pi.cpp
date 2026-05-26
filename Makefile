@@ -12,13 +12,13 @@ PYTHON ?= python
 OPENPI_DIR ?= ../openpi
 PI_CONFIG ?= pi05_aloha
 PI_CHECKPOINT ?=
-PI_EXPORT_DIR ?= work/exports/pi05_aloha
+PI_EXPORT_DIR ?= work/exports/pi05
 PI_EXPORT_DEVICE ?= cuda
 PI_EXPORT_DTYPE ?= float16
 PI_EXPORT_OPSET ?= 17
 PI_ONNX_DIR ?= $(PI_EXPORT_DIR)/onnx
 PI_EXPORT_STAMP ?= $(PI_EXPORT_DIR)/.export.stamp
-PI_ENGINE_DIR ?= assets/pi05_aloha/engines
+PI_ENGINE_DIR ?= assets/pi05/engines
 
 PREFIX_EMBED_ONNX ?= $(PI_ONNX_DIR)/prefix_embed.onnx
 PREFIX_LM_ONNX ?= $(PI_ONNX_DIR)/prefix_lm.onnx

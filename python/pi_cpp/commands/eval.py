@@ -1,197 +1,76 @@
-"""Evaluation command implementation for the pi.cpp CLI."""
+"""Eval command."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any
 
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+import numpy as np
 from rich.console import Console
+from rich.progress import track
 
-from pi_cpp.offline.common import mean, percentile
+import pi_cpp as picpp
+from pi_cpp.eval.gt import default_dataset_root
+from pi_cpp.eval.metrics import action_metrics
 
 console = Console()
 
-
-def _float_action_path(root: Path, *, episode: int, frame: int, sample_index: int) -> Path | None:
-    candidates = (
-        root / f"ep{episode}_frame{frame}.npy",
-        root / f"episode_{episode}_frame_{frame}.npy",
-        root / f"sample_{sample_index:03d}.npy",
-    )
-    for path in candidates:
-        if path.exists():
-            return path
-    return None
+IMAGE_PREFIX = "observation.images."
+STATE_KEY = "observation.state"
+TASK_INDEX_KEY = "task_index"
+ACTION_KEY = "action"
 
 
-def _sample_report(
-    *,
-    args: Any,
-    sample_index: int,
-    frame_index: int,
-    inference: Any,
-    gt_action: Any,
-) -> dict[str, Any]:
-    from pi_cpp.eval.metrics import action_metrics, as_action_chunk
-
-    deploy_action = as_action_chunk(inference.action)
-    report: dict[str, Any] = {
-        "sample_index": sample_index,
-        "episode_index": int(args.episode_index),
-        "frame_index": int(frame_index),
-        "action_shape": list(deploy_action.shape),
-        "deploy_vs_gt": action_metrics(deploy_action, gt_action),
-        "metadata": inference.metadata,
-    }
-
-    if args.float_action_dir is not None:
-        path = _float_action_path(
-            args.float_action_dir.expanduser(),
-            episode=int(args.episode_index),
-            frame=int(frame_index),
-            sample_index=sample_index,
-        )
-        if path is None and args.require_float:
-            raise FileNotFoundError(
-                f"missing float action for episode={args.episode_index}, frame={frame_index}"
-            )
-        if path is not None:
-            import numpy as np
-
-            float_action = np.load(path)
-            report["float_action_path"] = str(path)
-            report["float_vs_gt"] = action_metrics(float_action, gt_action)
-            report["deploy_vs_float"] = action_metrics(deploy_action, float_action)
-    return report
-
-
-def _summary(model: str, samples: list[dict[str, Any]]) -> dict[str, Any]:
-    prepare_ms = [float(sample["metadata"].get("prepare_ms", 0.0)) for sample in samples]
-    infer_ms = [float(sample["metadata"]["infer_ms"]) for sample in samples]
-    out: dict[str, Any] = {
-        "model": model,
-        "num_samples": len(samples),
-        "prepare_ms": mean(prepare_ms),
-        "infer_ms": mean(infer_ms),
-        "infer_p50_ms": percentile(infer_ms, 0.50),
-        "infer_p95_ms": percentile(infer_ms, 0.95),
-        "prepare_plus_infer_ms": mean(
-            [prepare + infer for prepare, infer in zip(prepare_ms, infer_ms)]
-        ),
-        "deploy_vs_gt_mse": mean([float(sample["deploy_vs_gt"]["mse"]) for sample in samples]),
-        "deploy_vs_gt_mae": mean([float(sample["deploy_vs_gt"]["mae"]) for sample in samples]),
-        "deploy_vs_gt_max_abs": max(float(sample["deploy_vs_gt"]["max_abs"]) for sample in samples),
-    }
-
-    float_samples = [sample for sample in samples if "float_vs_gt" in sample]
-    if float_samples:
-        out["float_num_samples"] = len(float_samples)
-        out["float_vs_gt_mse"] = mean(
-            [float(sample["float_vs_gt"]["mse"]) for sample in float_samples]
-        )
-        out["deploy_vs_float_mse"] = mean(
-            [float(sample["deploy_vs_float"]["mse"]) for sample in float_samples]
-        )
-    return out
-
-
-def run_eval(args: Any) -> int:
-    from pi_cpp.eval.gt import action_chunk_from_dataset, load_lerobot_dataset, sample_frame_indices
-    from pi_cpp.eval.metrics import as_action_chunk
-
-    if args.num_samples <= 0:
-        raise ValueError("num-samples must be positive")
-    dataset = load_lerobot_dataset(
-        repo_id=args.dataset,
-        episode_index=args.episode_index,
-        revision=args.revision,
+def run_eval(*, model: str, dataset: str, model_dir: Path) -> int:
+    lerobot_dataset = LeRobotDataset(
+        dataset,
+        root=default_dataset_root(dataset),
+        download_videos=True,
         video_backend="pyav",
     )
-    horizon = getattr(args, "action_horizon", 50)
-    frames = sample_frame_indices(
-        dataset_length=len(dataset),
-        horizon=horizon,
-        count=args.num_samples,
-        start=args.start_frame_index,
-        stride=args.frame_stride,
+    runner = picpp.build_pi05_runner(model_dir=model_dir)
+    image_keys = [key for key in lerobot_dataset.features if key.startswith(IMAGE_PREFIX)]
+    action_horizon = int(runner.metadata["input_shapes"]["x_t"][1])
+    episode_starts = lerobot_dataset.episode_data_index["from"].tolist()
+    episode_ends = lerobot_dataset.episode_data_index["to"].tolist()
+    totals = {"mse": 0.0, "l1": 0.0}
+    samples = 0
+
+    for episode_index, (episode_start, episode_end) in enumerate(
+        track(list(zip(episode_starts, episode_ends, strict=True)), description="eval episodes")
+    ):
+        first_frame = int(episode_start)
+        last_frame = int(episode_end) - action_horizon
+        if last_frame < first_frame:
+            continue
+
+        for index in range(first_frame, last_frame + 1):
+            chunk_items = [
+                lerobot_dataset.hf_dataset[index + offset] for offset in range(action_horizon)
+            ]
+            item = lerobot_dataset[index]
+            images = [item[key] for key in image_keys]
+            state = np.ascontiguousarray(np.asarray(item[STATE_KEY]), dtype=np.float32)
+            prompt = str(lerobot_dataset.meta.tasks[int(item[TASK_INDEX_KEY])]).strip()
+
+            deploy_action = runner.run_once(images=images, prompt=prompt, state=state)
+            gt_action = [
+                np.asarray(item[ACTION_KEY], dtype=np.float32).reshape(-1)
+                for item in chunk_items[: deploy_action.shape[0]]
+            ]
+            gt_action = np.asarray(gt_action, dtype=np.float32)
+            metrics = action_metrics(deploy_action[:, : gt_action.shape[1]], gt_action)
+            totals["mse"] += float(metrics["mse"])
+            totals["l1"] += float(metrics["mae"])
+            samples += 1
+
+    console.print_json(
+        data={
+            "model": model,
+            "dataset": lerobot_dataset.repo_id,
+            "samples": samples,
+            "mse": totals["mse"] / samples,
+            "l1": totals["l1"] / samples,
+        }
     )
-
-    from pi_cpp.offline.runtime import run_fastwam_once, run_pi05_once, run_smolvla_once
-
-    if args.model == "pi05":
-        def run_once(frame_index: int) -> Any:
-            return run_pi05_once(
-                dataset=args.dataset,
-                episode_index=args.episode_index,
-                frame_index=frame_index,
-                engine_dir=args.engine_dir,
-                model_ref=args.model_ref,
-                revision=args.revision,
-            )
-    elif args.model == "fastwam":
-        def run_once(frame_index: int) -> Any:
-            return run_fastwam_once(
-                checkpoint=args.checkpoint,
-                dataset_stats=args.dataset_stats,
-                text_cache_dir=args.text_cache_dir,
-                dataset=args.dataset,
-                sample=None,
-                episode_index=args.episode_index,
-                frame_index=frame_index,
-                revision=args.revision,
-                engine_dir=args.engine_dir,
-                instruction=args.instruction,
-            )
-    elif args.model == "smolvla":
-        def run_once(frame_index: int) -> Any:
-            return run_smolvla_once(
-                dataset=args.dataset,
-                episode_index=args.episode_index,
-                frame_index=frame_index,
-                revision=args.revision,
-                engine_dir=args.engine_dir,
-                model_ref=args.model_ref,
-                instruction=args.instruction,
-            )
-    else:
-        raise ValueError(f"unsupported model: {args.model}")
-
-    samples: list[dict[str, Any]] = []
-    for sample_index, frame_index in enumerate(frames):
-        inference = run_once(frame_index)
-        deploy_action = as_action_chunk(inference.action)
-        gt_action = action_chunk_from_dataset(
-            dataset,
-            frame_index=frame_index,
-            horizon=deploy_action.shape[0],
-            action_dim=deploy_action.shape[1],
-            action_key="action",
-        )
-        samples.append(
-            _sample_report(
-                args=args,
-                sample_index=sample_index,
-                frame_index=frame_index,
-                inference=inference,
-                gt_action=gt_action,
-            )
-        )
-
-    metadata = {
-        "command": "eval",
-        "runtime_mode": "python_wrapper_pybind_cpp_runtime",
-        "model": args.model,
-        "dataset": args.dataset,
-        "episode_index": args.episode_index,
-        "frame_indices": frames,
-        "frame_stride": args.frame_stride,
-        "engine_dir": str(args.engine_dir),
-        "summary": _summary(args.model, samples),
-        "samples": samples,
-    }
-    if args.output_json is not None:
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
-        args.output_json.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
-    console.print_json(data=metadata)
     return 0

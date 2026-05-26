@@ -37,6 +37,7 @@ class TrtEngine {
   class NvLogger final : public nvinfer1::ILogger {
    public:
     void log(Severity severity, char const* message) noexcept override;
+    [[nodiscard]] const std::string& last_message() const { return last_message_; }
 
    private:
     std::string last_message_;

@@ -39,15 +39,4 @@ inline constexpr int kDefaultActionDim = 14;
 inline constexpr int kDefaultDenoiseSteps = 10;
 inline constexpr float kDefaultDt = -0.1F;
 
-struct Pi05ModelProfile {
-  int cameras = 3;
-  int image_tokens_per_camera = 256;
-  int text_tokens = 200;
-  int action_tokens = 50;
-  int prefix_hidden = 2048;
-  int suffix_hidden = 1024;
-};
-
-inline constexpr Pi05ModelProfile kDefaultModelProfile{};
-
 }  // namespace pi_cpp::pi05

@@ -9,8 +9,11 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
+import pi_cpp as picpp
+from PIL import Image
+import sentencepiece
 
-DEFAULT_PI05_MODEL_DIR = Path("assets/pi05_aloha")
+DEFAULT_PI05_MODEL_DIR = Path("assets/pi05")
 PI05_ENGINE_DIR = "engines"
 PI05_TOKENIZER_PATH = "tokenizer.model"
 PI05_NORM_STATS_PATH = "norm_stats.json"
@@ -23,6 +26,20 @@ PI05_TOKEN_LENGTH = 200
 PI05_ACTION_HORIZON = 50
 PI05_ACTION_DIM = 14
 PI05_MAX_ACTION_DIM = 32
+PI05_MANIFEST_PATH = "export_manifest.json"
+PI05_SUFFIX_IO_PATH = "io/suffix_step_io.json"
+
+
+@dataclass(frozen=True)
+class Pi05ModelSpec:
+    camera_keys: tuple[str, ...] = PI05_CAMERA_KEYS
+    image_size: tuple[int, int] = PI05_IMAGE_SIZE
+    state_dim: int = PI05_STATE_DIM
+    token_length: int = PI05_TOKEN_LENGTH
+    action_horizon: int = PI05_ACTION_HORIZON
+    action_dim: int = PI05_ACTION_DIM
+    action_latent_dim: int = PI05_MAX_ACTION_DIM
+    include_state_in_prompt: bool = True
 
 
 @dataclass
@@ -30,17 +47,30 @@ class Pi05RunnerWrapper:
     model_dir: Path = DEFAULT_PI05_MODEL_DIR
 
     def __post_init__(self) -> None:
-        from pi_cpp import Pi05OfflineRunner
-
         self.model_dir = Path(self.model_dir)
         self.engine_dir = self.model_dir / PI05_ENGINE_DIR
         self.tokenizer_path = self.model_dir / PI05_TOKENIZER_PATH
         self.norm_stats_path = self.model_dir / PI05_NORM_STATS_PATH
         self._norm_stats = self._load_norm_stats()
+        self.spec = self._load_spec()
         self._tokenizer = None
-        self._runner = Pi05OfflineRunner(self.engine_dir)
+        self._runner = picpp.Pi05OfflineRunner(self.engine_dir)
         self._runner.load()
-        self.metadata: dict[str, Any] = {}
+        self._input_shapes = self._runner.input_shapes()
+        self.camera_count = len(self.spec.camera_keys)
+        self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
+
+    @property
+    def num_cameras(self) -> int:
+        return len(self.spec.camera_keys)
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        return self.spec.image_size
+
+    @property
+    def state_dim(self) -> int:
+        return self.spec.state_dim
 
     def _load_norm_stats(self) -> dict[str, dict[str, Any]]:
         data = json.loads(self.norm_stats_path.read_text())["norm_stats"]
@@ -51,26 +81,58 @@ class Pi05RunnerWrapper:
                     raise ValueError(f"pi05 norm stats missing {key}.{name}")
         return data
 
+    def _load_spec(self) -> Pi05ModelSpec:
+        manifest_path = self.model_dir / PI05_MANIFEST_PATH
+        if not manifest_path.exists():
+            return Pi05ModelSpec()
+
+        manifest = json.loads(manifest_path.read_text())
+        metadata = manifest.get("metadata", {})
+        action = manifest.get("action", {})
+        image_size = tuple(int(value) for value in metadata["image_size"])
+        if len(image_size) != 2:
+            raise ValueError("pi05 manifest metadata.image_size must have two values")
+
+        suffix_io = json.loads((self.model_dir / PI05_SUFFIX_IO_PATH).read_text())
+        x_t_shape = suffix_io["inputs"]["x_t"]["shape"]
+        if len(x_t_shape) != 3:
+            raise ValueError("pi05 suffix x_t must be rank 3")
+
+        num_cameras = int(metadata["num_cameras"])
+        config_name = str(metadata.get("config_name", ""))
+        return Pi05ModelSpec(
+            camera_keys=tuple(f"camera_{index}" for index in range(num_cameras)),
+            image_size=(image_size[0], image_size[1]),
+            state_dim=len(self._norm_stats[PI05_STATE_STATS_KEY]["q01"]),
+            token_length=int(metadata["max_token_len"]),
+            action_horizon=int(action.get("horizon", x_t_shape[1])),
+            action_dim=int(action.get("dim", x_t_shape[2])),
+            action_latent_dim=int(x_t_shape[2]),
+            include_state_in_prompt=config_name != "pi05_libero",
+        )
+
     def _load_tokenizer(self) -> Any:
         if self._tokenizer is None:
-            import sentencepiece
-
             tokenizer = sentencepiece.SentencePieceProcessor()
             tokenizer.Load(str(self.tokenizer_path))
             self._tokenizer = tokenizer
         return self._tokenizer
 
     def _prepare_images(self, images: list[Any] | tuple[Any, ...]) -> np.ndarray:
-        if len(images) != len(PI05_CAMERA_KEYS):
-            raise ValueError(f"pi05 requires {len(PI05_CAMERA_KEYS)} images, got {len(images)}")
+        if len(images) > len(self.spec.camera_keys):
+            raise ValueError(f"pi05 accepts at most {len(self.spec.camera_keys)} images, got {len(images)}")
 
-        height, width = PI05_IMAGE_SIZE
+        height, width = self.spec.image_size
         prepared = []
-        for camera_key, image in zip(PI05_CAMERA_KEYS, images, strict=True):
+        for camera_key, image in zip(self.spec.camera_keys, images, strict=False):
             array = np.asarray(image)
             expected_shape = (3, height, width)
             if array.shape != expected_shape:
-                raise ValueError(f"{camera_key} image must have shape {expected_shape}, got {array.shape}")
+                encoded = np.moveaxis(array, 0, -1)
+                if encoded.dtype != np.uint8:
+                    encoded = np.clip(encoded.astype(np.float32, copy=False) * 255.0, 0.0, 255.0).astype(np.uint8)
+                resized = Image.fromarray(encoded).resize((width, height), Image.Resampling.BILINEAR)
+                array = np.moveaxis(np.asarray(resized, dtype=np.float32) / 255.0, -1, 0)
 
             if array.dtype == np.uint8:
                 array = array.astype(np.float32) * (2.0 / 255.0) - 1.0
@@ -85,10 +147,21 @@ class Pi05RunnerWrapper:
 
             prepared.append(array)
 
+        if prepared:
+            pad_image = np.zeros_like(prepared[0])
+        else:
+            pad_image = np.zeros((3, height, width), dtype=np.float32)
+        while len(prepared) < len(self.spec.camera_keys):
+            prepared.append(pad_image.copy())
+
         return np.ascontiguousarray(np.stack(prepared, axis=0)[None], dtype=np.float32)
 
-    def _prepare_image_mask(self) -> np.ndarray:
-        return np.ones((1, len(PI05_CAMERA_KEYS)), dtype=np.bool_)
+    def _prepare_image_mask(self, real_image_count: int) -> np.ndarray:
+        if real_image_count > len(self.spec.camera_keys):
+            raise ValueError(f"pi05 accepts at most {len(self.spec.camera_keys)} images, got {real_image_count}")
+        mask = np.zeros((1, len(self.spec.camera_keys)), dtype=np.bool_)
+        mask[:, :real_image_count] = True
+        return mask
 
     def _joint_flip_mask(self) -> np.ndarray:
         return np.asarray([1, -1, -1, 1, 1, 1, 1, 1, -1, -1, 1, 1, 1, 1], dtype=np.float32)
@@ -105,8 +178,10 @@ class Pi05RunnerWrapper:
 
     def _prepare_state(self, state: Any) -> np.ndarray:
         state_array = np.asarray(state, dtype=np.float32).reshape(-1)
-        if state_array.shape != (PI05_STATE_DIM,):
-            raise ValueError(f"pi05 state must have shape ({PI05_STATE_DIM},), got {state_array.shape}")
+        if state_array.shape != (self.spec.state_dim,):
+            raise ValueError(f"pi05 state must have shape ({self.spec.state_dim},), got {state_array.shape}")
+        if not self.spec.include_state_in_prompt:
+            return np.ascontiguousarray(state_array)
         state_array = self._joint_flip_mask() * state_array
         state_array[[6, 13]] = self._gripper_to_angular(state_array[[6, 13]])
         return np.ascontiguousarray(state_array)
@@ -121,20 +196,23 @@ class Pi05RunnerWrapper:
         if not prompt:
             raise ValueError("pi05 prompt must be non-empty")
         cleaned_text = prompt.strip().replace("_", " ").replace("\n", " ")
-        normalized_state = self._normalize_quantile(state, PI05_STATE_STATS_KEY)
-        discretized_state = np.digitize(normalized_state, bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
-        state_text = " ".join(map(str, discretized_state))
-        full_prompt = f"Task: {cleaned_text}, State: {state_text};\nAction: "
+        if self.spec.include_state_in_prompt:
+            normalized_state = self._normalize_quantile(state, PI05_STATE_STATS_KEY)
+            discretized_state = np.digitize(normalized_state, bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
+            state_text = " ".join(map(str, discretized_state))
+            full_prompt = f"Task: {cleaned_text}, State: {state_text};\nAction: "
+        else:
+            full_prompt = cleaned_text
 
         tokens = list(self._load_tokenizer().EncodeAsIds(full_prompt))
         tokens = [self._load_tokenizer().bos_id(), *tokens]
         tokens_len = len(tokens)
-        if tokens_len < PI05_TOKEN_LENGTH:
-            mask = [True] * tokens_len + [False] * (PI05_TOKEN_LENGTH - tokens_len)
-            tokens = tokens + [0] * (PI05_TOKEN_LENGTH - tokens_len)
+        if tokens_len < self.spec.token_length:
+            mask = [True] * tokens_len + [False] * (self.spec.token_length - tokens_len)
+            tokens = tokens + [0] * (self.spec.token_length - tokens_len)
         else:
-            tokens = tokens[:PI05_TOKEN_LENGTH]
-            mask = [True] * PI05_TOKEN_LENGTH
+            tokens = tokens[: self.spec.token_length]
+            mask = [True] * self.spec.token_length
 
         return (
             np.ascontiguousarray(np.asarray(tokens, dtype=np.int64)[None]),
@@ -143,18 +221,28 @@ class Pi05RunnerWrapper:
 
     def _unnormalize_actions(self, actions: np.ndarray) -> np.ndarray:
         stats = self._norm_stats[PI05_ACTION_STATS_KEY]
-        action_min = np.asarray(stats["q01"], dtype=np.float32)[:PI05_ACTION_DIM]
-        action_max = np.asarray(stats["q99"], dtype=np.float32)[:PI05_ACTION_DIM]
-        if action_min.shape != (PI05_ACTION_DIM,) or action_max.shape != (PI05_ACTION_DIM,):
+        action_min = np.asarray(stats["q01"], dtype=np.float32)
+        action_max = np.asarray(stats["q99"], dtype=np.float32)
+        # OpenPI LIBERO predicts the full PI0.5 action vector (32 dims), but the
+        # dataset normalization stats only cover the environment action prefix
+        # (7 dims). Match OpenPI's Unnormalize transform: unnormalize the stats
+        # prefix and leave the remaining model action dimensions unchanged.
+        norm_dim = action_min.shape[-1]
+        if norm_dim > self.spec.action_dim or action_max.shape[-1] != norm_dim:
             raise ValueError("pi05 action norm stats do not match action_dim")
-        return (actions + 1.0) * 0.5 * (action_max - action_min) + action_min
+        normalized = (actions[:, :norm_dim] + 1.0) * 0.5 * (action_max - action_min + 1e-6) + action_min
+        if norm_dim == actions.shape[-1]:
+            return normalized
+        return np.concatenate([normalized, actions[:, norm_dim:]], axis=-1)
 
     def _postprocess_actions(self, action: Any, state: np.ndarray) -> np.ndarray:
         actions = np.asarray(action, dtype=np.float32).reshape(
-            PI05_ACTION_HORIZON,
-            PI05_ACTION_DIM,
-        )
+            self.spec.action_horizon,
+            self.spec.action_latent_dim,
+        )[:, : self.spec.action_dim]
         actions = self._unnormalize_actions(actions)
+        if not self.spec.include_state_in_prompt:
+            return np.ascontiguousarray(actions)
         actions[:, :6] += state[:6]
         actions[:, 7:13] += state[7:13]
         actions = self._joint_flip_mask() * actions
@@ -170,18 +258,18 @@ class Pi05RunnerWrapper:
     ):
         if images is None or prompt is None:
             raise ValueError("pi05 run_once requires images and prompt")
-        if state is None:
+        if state is None and self.spec.include_state_in_prompt:
             raise ValueError("pi05 run_once requires state")
+        if state is None:
+            state = np.zeros(self.spec.state_dim, dtype=np.float32)
 
         preprocess_start = perf_counter()
         images_array = self._prepare_images(images)
-        image_mask = self._prepare_image_mask()
+        image_mask = self._prepare_image_mask(len(images))
         state_array = self._prepare_state(state)
         tokenized_prompt, tokenized_prompt_mask = self._prepare_tokenized_prompt(prompt, state_array)
 
-        x_t = np.random.normal(
-            size=(1, PI05_ACTION_HORIZON, PI05_MAX_ACTION_DIM)
-        ).astype(np.float32)
+        x_t = np.random.normal(size=(1, self.spec.action_horizon, self.spec.action_latent_dim)).astype(np.float32)
         tensors = {
             "image": images_array,
             "image_mask": image_mask,
@@ -198,6 +286,7 @@ class Pi05RunnerWrapper:
             "model": "pi05",
             "model_dir": str(self.model_dir),
             "engine_dir": str(self.engine_dir),
+            "num_cameras": len(self.spec.camera_keys),
             "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
             "preprocess_ms": preprocess_ms,
             "postprocess_ms": postprocess_ms,

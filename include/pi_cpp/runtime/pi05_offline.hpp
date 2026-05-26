@@ -51,6 +51,7 @@ class Pi05OfflineRunner {
   Status Load();
   Status RunOnce(const Pi05OfflineRequest& request, Pi05RunResult* result);
 
+  [[nodiscard]] std::vector<TensorSpec> input_specs() const;
   [[nodiscard]] double load_ms() const;
 
  private:

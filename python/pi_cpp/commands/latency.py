@@ -23,10 +23,10 @@ def run_latency(*, model_dir: Path | None, prompt: str) -> int:
     import pi_cpp as picpp
 
     rng = np.random.default_rng(SEED)
-    images = [rng.random((3, 224, 224), dtype=np.float32) for _ in range(3)]
-    state = np.zeros(14, dtype=np.float32)
-
     runner = picpp.build_pi05_runner(model_dir=model_dir)
+    height, width = runner.image_size
+    images = [rng.random((3, height, width), dtype=np.float32) for _ in range(runner.num_cameras)]
+    state = np.zeros(runner.state_dim, dtype=np.float32)
 
     for _ in range(WARMUP_ITERS):
         runner.run_once(images=images, prompt=prompt, state=state)

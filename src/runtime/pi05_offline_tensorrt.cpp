@@ -44,22 +44,13 @@ Status CopyNormalizedAction(const DeviceTensor& x_t, cudaStream_t stream, std::v
   const int64_t batch = x_t.spec.shape.dims[0];
   const int64_t horizon = x_t.spec.shape.dims[1];
   const int64_t latent_dim = x_t.spec.shape.dims[2];
-  if (pi05::kDefaultActionDim > latent_dim) return Status::InvalidArgument("PI0.5 action_dim exceeds x_t latent dim");
-
-  std::vector<float> normalized(static_cast<std::size_t>(x_t.spec.shape.NumElements()));
-  RETURN_IF_ERROR(runtime::CopyDeviceToHost(x_t, normalized.data(), x_t.spec.NumBytes(), stream));
-  RETURN_IF_ERROR(runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed before action copy"));
-
-  action->assign(static_cast<std::size_t>(batch * horizon * pi05::kDefaultActionDim), 0.0F);
-  for (int64_t b = 0; b < batch; ++b) {
-    for (int64_t t = 0; t < horizon; ++t) {
-      for (int d = 0; d < pi05::kDefaultActionDim; ++d) {
-        const auto raw_index = static_cast<std::size_t>((b * horizon + t) * latent_dim + d);
-        const auto out_index = static_cast<std::size_t>((b * horizon + t) * pi05::kDefaultActionDim + d);
-        (*action)[out_index] = normalized[raw_index];
-      }
-    }
+  if (batch <= 0 || horizon <= 0 || latent_dim <= 0) {
+    return Status::InvalidArgument("PI0.5 final x_t has invalid shape");
   }
+
+  action->assign(static_cast<std::size_t>(x_t.spec.shape.NumElements()), 0.0F);
+  RETURN_IF_ERROR(runtime::CopyDeviceToHost(x_t, action->data(), x_t.spec.NumBytes(), stream));
+  RETURN_IF_ERROR(runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed before action copy"));
   return Status::Ok();
 }
 
@@ -246,5 +237,15 @@ Status Pi05OfflineRunner::RunOnce(const Pi05OfflineRequest& request, Pi05RunResu
 }
 
 double Pi05OfflineRunner::load_ms() const { return load_ms_; }
+
+std::vector<TensorSpec> Pi05OfflineRunner::input_specs() const {
+  return {
+      image_.spec,
+      image_mask_.spec,
+      tokenized_prompt_.spec,
+      tokenized_prompt_mask_.spec,
+      x_t_buffers_[0].spec,
+  };
+}
 
 }  // namespace pi_cpp

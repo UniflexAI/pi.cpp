@@ -69,7 +69,19 @@ Status TrtEngine::Load() {
   if (!runtime_) return Status::RuntimeError("failed to create TensorRT runtime");
 
   engine_.reset(runtime_->deserializeCudaEngine(bytes.data(), bytes.size()));
-  if (!engine_) return Status::RuntimeError("failed to deserialize TensorRT engine: " + path_.string());
+  if (!engine_) {
+    const auto message = logger_->last_message().empty() ? "" : ": " + logger_->last_message();
+    return Status::RuntimeError("failed to deserialize TensorRT engine: " + path_.string() + message);
+  }
+
+  // Large PI0.5 LIBERO suffix engines can exceed the available GPU memory when
+  // TensorRT deserializes all weights eagerly. Engines built with
+  // --allowWeightStreaming keep streamable weights off device until needed; a
+  // zero budget asks TensorRT to minimize resident weight memory so the runtime
+  // can create the execution context on 8GB-class GPUs.
+  if (engine_->getStreamableWeightsSize() > 0 && !engine_->setWeightStreamingBudgetV2(0)) {
+    return Status::RuntimeError("failed to enable TensorRT weight streaming: " + path_.string());
+  }
 
   context_.reset(engine_->createExecutionContext());
   if (!context_) return Status::RuntimeError("failed to create TensorRT execution context: " + path_.string());
