@@ -16,3 +16,14 @@ __pycache__/
 *.npy
 *.npz
 compile_commands.json
+
+# Generated model/export artifacts. Keep these out of git and Git LFS;
+# Docker images may copy them from release assets or local build context.
+assets/**/engines/
+assets/**/engines_*/
+assets/**/*.engine
+assets/**/*.plan
+assets/**/*.onnx
+assets/**/*.onnx.data
+assets/**/*.weight
+assets/pi05_libero/

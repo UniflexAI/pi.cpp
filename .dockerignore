@@ -1,0 +1,21 @@
+.git
+.gitignore
+.github
+.devcontainer
+build/
+work/
+local_data/
+datasets/
+data/
+**/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Generated engines are GPU/TensorRT specific and rebuilt on first run.
+assets/**/engines/
+assets/**/engines_*/
+assets/**/*.engine
+assets/**/*.plan

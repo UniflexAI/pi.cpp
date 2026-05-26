@@ -1638,7 +1638,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "datasets" },
-    { name = "lerobot" },
     { name = "numpy" },
     { name = "pillow" },
     { name = "rich" },
@@ -1646,16 +1645,22 @@ dependencies = [
     { name = "tyro" },
 ]
 
+[package.optional-dependencies]
+lerobot = [
+    { name = "lerobot" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "datasets", specifier = ">=2.19" },
-    { name = "lerobot", specifier = "==0.3.3" },
+    { name = "lerobot", marker = "extra == 'lerobot'", specifier = "==0.3.3" },
     { name = "numpy", specifier = ">=1.26,<2" },
     { name = "pillow", specifier = ">=10" },
     { name = "rich", specifier = ">=13.9" },
     { name = "sentencepiece", specifier = ">=0.2" },
     { name = "tyro", specifier = ">=0.9" },
 ]
+provides-extras = ["lerobot"]
 
 [[package]]
 name = "pillow"

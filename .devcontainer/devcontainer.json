@@ -3,14 +3,14 @@
   "build": {
     "dockerfile": "Dockerfile",
     "context": "..",
-    "args": {
-      "BASE_IMAGE": "nvidia/cuda:12.6.3-devel-ubuntu22.04"
-    }
+    "args": {}
   },
   "runArgs": [
     "--device",
     "nvidia.com/gpu=all",
-    "--ipc=host"
+    "--ipc=host",
+    "-v",
+    "${localWorkspaceFolder}:/workspaces/pi.cpp"
   ],
   "customizations": {
     "vscode": {

@@ -10,13 +10,15 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "datasets>=2.19",
-  "lerobot==0.3.3",
   "numpy>=1.26,<2",
   "Pillow>=10",
   "rich>=13.9",
   "sentencepiece>=0.2",
   "tyro>=0.9",
 ]
+
+[project.optional-dependencies]
+lerobot = ["lerobot==0.3.3"]
 
 [project.scripts]
 picpp = "pi_cpp.cli:main"
