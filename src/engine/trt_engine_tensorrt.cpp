@@ -1,13 +1,8 @@
 #include "pi_cpp/core/trt_engine.hpp"
 
 #include <NvInfer.h>
-#include <cuda_runtime_api.h>
-
-#include <cstdint>
-#include <cstdlib>
 #include <fstream>
 #include <iterator>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -53,22 +48,6 @@ TensorShape ConvertShape(nvinfer1::Dims dims) {
   }
   return shape;
 }
-
-
-constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
-constexpr std::int64_t kSmallGpuWeightStreamingBudgetBytes = 512LL * 1024LL * 1024LL;
-
-std::optional<std::int64_t> DefaultWeightStreamingBudgetBytes() {
-  int device = 0;
-  if (cudaGetDevice(&device) != cudaSuccess) return std::nullopt;
-
-  cudaDeviceProp props{};
-  if (cudaGetDeviceProperties(&props, device) != cudaSuccess) return std::nullopt;
-
-  if (props.totalGlobalMem <= 8ULL * kGiB) return kSmallGpuWeightStreamingBudgetBytes;
-  return std::nullopt;
-}
-
 }  // namespace
 
 void TrtEngine::NvLogger::log(Severity severity, char const* message) noexcept {
@@ -91,19 +70,6 @@ Status TrtEngine::Load() {
     const auto message = logger_->last_message().empty() ? "" : ": " + logger_->last_message();
     return Status::RuntimeError("failed to deserialize TensorRT engine: " + path_.string() + message);
   }
-
-  // Large PI0.5 LIBERO engines can exceed the available GPU memory when TensorRT
-  // deserializes all weights eagerly. Engines built with --allowWeightStreaming
-  // can keep streamable weights off device until needed. On 8GB-class GPUs,
-  // cap resident streamable weights to 512MB; on larger GPUs, keep TensorRT's
-  // default budget.
-  if (engine_->getStreamableWeightsSize() > 0) {
-    const auto budget_bytes = DefaultWeightStreamingBudgetBytes();
-    if (budget_bytes.has_value() && !engine_->setWeightStreamingBudgetV2(*budget_bytes)) {
-      return Status::RuntimeError("failed to set TensorRT weight streaming budget: " + path_.string());
-    }
-  }
-
   context_.reset(engine_->createExecutionContext());
   if (!context_) return Status::RuntimeError("failed to create TensorRT execution context: " + path_.string());
 
@@ -161,5 +127,4 @@ Status TrtEngine::Enqueue(std::span<const TensorView> inputs, std::span<TensorVi
   }
   return Status::Ok();
 }
-
 }  // namespace pi_cpp
