@@ -426,6 +426,16 @@ Status FastWamOfflineRunner::RunOnce(const FastWamOfflineRequest& request, FastW
 
 double FastWamOfflineRunner::load_ms() const { return load_ms_; }
 
+std::vector<TensorSpec> FastWamOfflineRunner::input_specs() const {
+  return {
+      input_image_.spec,
+      context_.spec,
+      context_mask_.spec,
+      latents_action_buffers_[0].spec,
+      timestep_action_.spec,
+  };
+}
+
 Status RunFastWamOnce(const std::filesystem::path& engine_dir,
                       const FastWamOfflineRequest& request,
                       FastWamRunResult* result) {

@@ -67,4 +67,4 @@ RUN python3 -m venv /opt/venv \
   && uv sync --frozen --no-dev --python /opt/venv/bin/python
 
 ENTRYPOINT ["scripts/docker-entrypoint.sh"]
-CMD ["picpp", "latency", "--model", "pi05", "--model-dir", "assets/pi05_libero", "--prompt", "test"]
+CMD ["picpp", "latency", "--model", "fastwam", "--model-dir", "assets/fastwam_libero", "--prompt", "put the bowl on the plate"]

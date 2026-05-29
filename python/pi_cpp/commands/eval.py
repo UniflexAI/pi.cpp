@@ -13,15 +13,24 @@ import pi_cpp as picpp
 from pi_cpp.eval.gt import default_dataset_root
 from pi_cpp.eval.metrics import action_metrics
 
-console = Console()
-
 IMAGE_PREFIX = "observation.images."
 STATE_KEY = "observation.state"
 TASK_INDEX_KEY = "task_index"
 ACTION_KEY = "action"
+FASTWAM_LIBERO_IMAGE_KEYS = (
+    "observation.images.image",
+    "observation.images.wrist_image",
+)
+FASTWAM_ROBOTWIN_IMAGE_KEYS = (
+    "observation.images.cam_high",
+    "observation.images.cam_left_wrist",
+    "observation.images.cam_right_wrist",
+)
+
+console = Console()
 
 
-def run_eval(*, model: str, dataset: str, model_dir: Path) -> int:
+def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
     lerobot_dataset = LeRobotDataset(
         dataset,
         root=default_dataset_root(dataset),
@@ -52,7 +61,6 @@ def run_eval(*, model: str, dataset: str, model_dir: Path) -> int:
             images = [item[key] for key in image_keys]
             state = np.ascontiguousarray(np.asarray(item[STATE_KEY]), dtype=np.float32)
             prompt = str(lerobot_dataset.meta.tasks[int(item[TASK_INDEX_KEY])]).strip()
-
             deploy_action = runner.run_once(images=images, prompt=prompt, state=state)
             gt_action = [
                 np.asarray(item[ACTION_KEY], dtype=np.float32).reshape(-1)
@@ -66,7 +74,7 @@ def run_eval(*, model: str, dataset: str, model_dir: Path) -> int:
 
     console.print_json(
         data={
-            "model": model,
+            "model": "pi05",
             "dataset": lerobot_dataset.repo_id,
             "samples": samples,
             "mse": totals["mse"] / samples,
@@ -74,3 +82,65 @@ def run_eval(*, model: str, dataset: str, model_dir: Path) -> int:
         }
     )
     return 0
+
+
+def _run_fastwam_eval(*, dataset: str, model_dir: Path | None) -> int:
+    lerobot_dataset = LeRobotDataset(
+        dataset,
+        root=default_dataset_root(dataset),
+        download_videos=True,
+        video_backend="pyav",
+    )
+    runner = picpp.build_fastwam_runner(model_dir=model_dir)
+    image_keys = FASTWAM_LIBERO_IMAGE_KEYS if runner.num_cameras == 2 else FASTWAM_ROBOTWIN_IMAGE_KEYS
+    action_horizon = runner.action_horizon
+    episode_starts = lerobot_dataset.episode_data_index["from"].tolist()
+    episode_ends = lerobot_dataset.episode_data_index["to"].tolist()
+    totals = {"mse": 0.0, "l1": 0.0}
+    samples = 0
+
+    for episode_start, episode_end in track(
+        zip(episode_starts, episode_ends, strict=True),
+        total=len(episode_starts),
+        description="eval episodes",
+    ):
+        first_frame = int(episode_start)
+        last_frame = int(episode_end) - action_horizon
+        if last_frame < first_frame:
+            continue
+
+        for index in range(first_frame, last_frame + 1):
+            chunk_items = [lerobot_dataset[index + offset] for offset in range(action_horizon)]
+            item = chunk_items[0]
+            images = [item[key] for key in image_keys]
+            state = np.ascontiguousarray(np.asarray(item[STATE_KEY]), dtype=np.float32)
+            prompt = str(lerobot_dataset.meta.tasks[int(item[TASK_INDEX_KEY])]).strip()
+            deploy_action = runner.run_once(images=images, prompt=prompt, state=state)
+            gt_action = [
+                np.asarray(item[ACTION_KEY], dtype=np.float32).reshape(-1)
+                for item in chunk_items[: deploy_action.shape[0]]
+            ]
+            gt_action = np.asarray(gt_action, dtype=np.float32)
+            metrics = action_metrics(deploy_action[:, : gt_action.shape[1]], gt_action)
+            totals["mse"] += float(metrics["mse"])
+            totals["l1"] += float(metrics["mae"])
+            samples += 1
+
+    console.print_json(
+        data={
+            "model": "fastwam",
+            "dataset": lerobot_dataset.repo_id,
+            "samples": samples,
+            "mse": totals["mse"] / samples,
+            "l1": totals["l1"] / samples,
+        }
+    )
+    return 0
+
+
+def run_eval(*, model: str, dataset: str, model_dir: Path | None) -> int:
+    if model == "pi05":
+        return _run_pi05_eval(dataset=dataset, model_dir=model_dir)
+    if model == "fastwam":
+        return _run_fastwam_eval(dataset=dataset, model_dir=model_dir)
+    raise ValueError(f"unsupported eval model: {model}")

@@ -10,23 +10,22 @@ from typing import Annotated, Literal, Union
 from rich.traceback import install as install_rich_traceback
 import tyro
 
-from pi_cpp.runner_wrapper import DEFAULT_PI05_MODEL_DIR
-
-Model = Literal["pi05"]
+EvalModel = Literal["pi05", "fastwam"]
+LatencyModel = Literal["pi05", "fastwam"]
 
 
 @dataclass(kw_only=True)
 class EvalConfig:
-    model: Model
+    model: EvalModel
     dataset: str
-    model_dir: Path = DEFAULT_PI05_MODEL_DIR
+    model_dir: Path | None = None
 
 
 @dataclass(kw_only=True)
 class LatencyConfig:
-    model: Model
-    model_dir: Path = DEFAULT_PI05_MODEL_DIR
-    prompt: str = "pick up the red block"
+    model: LatencyModel
+    model_dir: Path | None = None
+    prompt: str = "put the bowl on the plate"
 
 
 Command = Union[
@@ -47,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(command, LatencyConfig):
         from pi_cpp.commands.latency import run_latency
 
-        return run_latency(model_dir=command.model_dir, prompt=command.prompt)
+        return run_latency(model=command.model, model_dir=command.model_dir, prompt=command.prompt)
 
 
 if __name__ == "__main__":

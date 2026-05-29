@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import zipfile
 import time
 from typing import Any
 
@@ -218,9 +219,9 @@ def _load_lerobot_sample(
         video_backend=video_backend,
     )
     item = lerobot_dataset[frame_index]
-    head = _item_value(item, head_key, HEAD_CAMERA_ALIASES, name="head camera")
-    left = _item_value(item, left_key, LEFT_CAMERA_ALIASES, name="left camera")
-    right = _item_value(item, right_key, RIGHT_CAMERA_ALIASES, name="right camera")
+    head = _item_value(item, head_camera_key, HEAD_CAMERA_ALIASES, name="head camera")
+    left = _item_value(item, left_camera_key, LEFT_CAMERA_ALIASES, name="left camera")
+    right = _item_value(item, right_camera_key, RIGHT_CAMERA_ALIASES, name="right camera")
     state = _item_value(item, state_key, STATE_ALIASES, name="state")
     resolved_instruction = (
         instruction
@@ -230,9 +231,9 @@ def _load_lerobot_sample(
     )
     return (
         {
-            "head_rgb": _as_rgb_uint8(head, name=head_key or "head_rgb"),
-            "left_rgb": _as_rgb_uint8(left, name=left_key or "left_rgb"),
-            "right_rgb": _as_rgb_uint8(right, name=right_key or "right_rgb"),
+            "head_rgb": _as_rgb_uint8(head, name=head_camera_key or "head_rgb"),
+            "left_rgb": _as_rgb_uint8(left, name=left_camera_key or "left_rgb"),
+            "right_rgb": _as_rgb_uint8(right, name=right_camera_key or "right_rgb"),
             "state": np.ascontiguousarray(_to_numpy(state).astype(np.float32).reshape(-1)),
         },
         resolved_instruction,
@@ -242,9 +243,9 @@ def _load_lerobot_sample(
             "episode_index": episode_index,
             "frame_index": frame_index,
             "camera_keys": {
-                "head": head_key or "auto",
-                "left": left_key or "auto",
-                "right": right_key or "auto",
+                "head": head_camera_key or "auto",
+                "left": left_camera_key or "auto",
+                "right": right_camera_key or "auto",
             },
             "state_key": state_key or "auto",
             "instruction_key": instruction_key or "auto",
@@ -284,41 +285,63 @@ def _resolve_text_cache_path(
     return text_cache_dir.expanduser().resolve() / filename, prompt
 
 
+def _read_text_cache_tensor(archive: zipfile.ZipFile, name: str, *, expected_values: int) -> np.ndarray:
+    data = archive.read(name)
+    if len(data) == expected_values * 2:
+        dtype = "<f2"
+    elif len(data) == expected_values * 4:
+        dtype = "<f4"
+    else:
+        raise ValueError(
+            f"FastWAM text context cache tensor {name} has {len(data)} bytes, "
+            f"expected {expected_values * 2} or {expected_values * 4}"
+        )
+    return np.frombuffer(data, dtype=np.dtype(dtype)).astype(np.float32)
+
+
 def _load_text_context(
     *,
     text_cache_dir: Path,
     text_cache_encoder_id: str,
     text_context_len: int,
+    context_dim: int,
     instruction: str,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    import torch
-
     cache_path, prompt = _resolve_text_cache_path(
         text_cache_dir=text_cache_dir,
         text_cache_encoder_id=text_cache_encoder_id,
         text_context_len=text_context_len,
         instruction=instruction,
     )
-    payload = torch.load(str(cache_path), map_location="cpu")
-    context = payload["context"]
-    context_mask = payload["mask"]
-    if context.shape[0] < text_context_len:
-        pad_len = text_context_len - int(context.shape[0])
-        context = torch.cat([context, torch.zeros((pad_len, context.shape[1]), dtype=context.dtype)], dim=0)
-        context_mask = torch.cat([context_mask, torch.zeros((pad_len,), dtype=context_mask.dtype)], dim=0)
-    context = context[:text_context_len].to(dtype=torch.float16).unsqueeze(0).clone()
-    context_mask = context_mask[:text_context_len].to(dtype=torch.bool).unsqueeze(0).clone()
-    context[~context_mask] = 0.0
-    context_mask = torch.ones_like(context_mask, dtype=torch.bool)
+    context_values = text_context_len * context_dim
+    with zipfile.ZipFile(cache_path) as archive:
+        names = archive.namelist()
+        root = names[0].split("/", 1)[0]
+        context = _read_text_cache_tensor(archive, f"{root}/data/0", expected_values=context_values)
+        mask_bytes = archive.read(f"{root}/data/1")
+        if len(mask_bytes) == text_context_len:
+            context_mask = np.frombuffer(mask_bytes, dtype=np.bool_)
+        elif len(mask_bytes) == text_context_len * 2:
+            context_mask = np.frombuffer(mask_bytes, dtype=np.dtype("<i2")).astype(np.bool_)
+        elif len(mask_bytes) == text_context_len * 4:
+            context_mask = np.frombuffer(mask_bytes, dtype=np.dtype("<i4")).astype(np.bool_)
+        else:
+            raise ValueError(
+                f"FastWAM text context cache {cache_path} has {len(mask_bytes)} mask bytes, "
+                f"expected {text_context_len}, {text_context_len * 2}, or {text_context_len * 4}"
+            )
+    context = np.ascontiguousarray(context.reshape(1, text_context_len, context_dim).astype(np.float16))
+    context_mask = np.ascontiguousarray(context_mask.reshape(1, text_context_len).astype(np.bool_))
+    context[:, ~context_mask[0], :] = 0.0
+    context_mask = np.ones_like(context_mask, dtype=np.bool_)
     metadata = {
         "text_context": "precomputed_t5_cache",
-        "semantic_text_encoder": "precomputed_cache",
         "text_cache_path": str(cache_path),
         "prompt": prompt,
     }
     return (
-        np.ascontiguousarray(context.numpy()),
-        np.ascontiguousarray(context_mask.numpy()),
+        context,
+        context_mask,
         metadata,
     )
 
@@ -334,49 +357,57 @@ def _normalize_state(state: np.ndarray, stats: dict[str, Any]) -> np.ndarray:
     return np.ascontiguousarray(np.clip((state.reshape(1, -1) - mean) / (std + 1e-8), -5.0, 5.0))
 
 
+def _read_torch_storage_tensor(archive: zipfile.ZipFile, name: str, *, expected_values: int) -> np.ndarray:
+    data = archive.read(name)
+    if len(data) == expected_values * 2:
+        dtype = "<f2"
+    elif len(data) == expected_values * 4:
+        dtype = "<f4"
+    else:
+        raise ValueError(
+            f"FastWAM proprio encoder tensor {name} has {len(data)} bytes, "
+            f"expected {expected_values * 2} or {expected_values * 4}"
+        )
+    return np.frombuffer(data, dtype=np.dtype(dtype)).astype(np.float32)
+
+
 def _load_proprio_encoder(
     *,
-    checkpoint: Path,
     proprio_encoder_cache: Path,
-) -> tuple[dict[str, Any], str]:
-    import torch
-
+    state_dim: int,
+    context_dim: int,
+) -> tuple[np.ndarray, np.ndarray]:
     cache_path = proprio_encoder_cache.expanduser()
-    if cache_path.exists():
-        return torch.load(str(cache_path), map_location="cpu"), "cached_proprio_encoder"
-
-    checkpoint_payload = torch.load(str(checkpoint.expanduser()), map_location="cpu", weights_only=False)
-    payload = {
-        key: value.detach().cpu().clone()
-        for key, value in dict(checkpoint_payload["proprio_encoder"]).items()
-    }
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(payload, str(cache_path))
-    return payload, "extracted_from_checkpoint"
+    weight_values = context_dim * state_dim
+    bias_values = context_dim
+    with zipfile.ZipFile(cache_path) as archive:
+        root = archive.namelist()[0].split("/", 1)[0]
+        weight = _read_torch_storage_tensor(
+            archive,
+            f"{root}/data/0",
+            expected_values=weight_values,
+        ).reshape(context_dim, state_dim)
+        bias = _read_torch_storage_tensor(
+            archive,
+            f"{root}/data/1",
+            expected_values=bias_values,
+        ).reshape(context_dim)
+    return np.ascontiguousarray(weight), np.ascontiguousarray(bias)
 
 
 def _append_proprio(
     *,
-    checkpoint: Path,
-    proprio_encoder_cache: Path,
+    weight: np.ndarray,
+    bias: np.ndarray,
     context: np.ndarray,
     context_mask: np.ndarray,
     proprio: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, str]:
-    import torch
-
-    payload, source = _load_proprio_encoder(
-        checkpoint=checkpoint,
-        proprio_encoder_cache=proprio_encoder_cache,
-    )
-    weight = payload["weight"].detach().to(dtype=torch.float32).cpu().numpy()
-    bias = payload["bias"].detach().to(dtype=torch.float32).cpu().numpy()
+) -> tuple[np.ndarray, np.ndarray]:
     proprio_token = (proprio.astype(np.float32) @ weight.T + bias).astype(np.float16)[:, None, :]
     proprio_mask = np.ones((context_mask.shape[0], 1), dtype=np.bool_)
     return (
         np.ascontiguousarray(np.concatenate([context, proprio_token], axis=1)),
         np.ascontiguousarray(np.concatenate([context_mask, proprio_mask], axis=1)),
-        source,
     )
 
 
@@ -402,7 +433,6 @@ def _build_schedule(
 
 def prepare_fastwam_request(
     *,
-    checkpoint: Path,
     dataset_stats: Path,
     text_cache_dir: Path,
     dataset: str | None,
@@ -418,6 +448,7 @@ def prepare_fastwam_request(
     instruction_key: str | None,
     engine_dir: Path,
     proprio_encoder_cache: Path,
+    context_dim: int,
     instruction: str | None,
     text_cache_encoder_id: str,
     text_context_len: int,
@@ -430,8 +461,6 @@ def prepare_fastwam_request(
     iters: int,
     seed: int,
 ) -> PreparedFastWamRequest:
-    import torch
-
     start = time.perf_counter()
     if dataset is not None:
         source_sample, sample_instruction, source_metadata = _load_lerobot_sample(
@@ -457,24 +486,30 @@ def prepare_fastwam_request(
         text_cache_dir=text_cache_dir,
         text_cache_encoder_id=text_cache_encoder_id,
         text_context_len=text_context_len,
+        context_dim=context_dim,
         instruction=resolved_instruction,
     )
     proprio = _normalize_state(source_sample["state"], stats)
-    context, context_mask, proprio_source = _append_proprio(
-        checkpoint=checkpoint,
+    weight, bias = _load_proprio_encoder(
         proprio_encoder_cache=proprio_encoder_cache,
+        state_dim=proprio.shape[1],
+        context_dim=context.shape[2],
+    )
+    context, context_mask = _append_proprio(
+        weight=weight,
+        bias=bias,
         context=context,
         context_mask=context_mask,
         proprio=proprio,
     )
 
-    generator = torch.Generator(device="cpu").manual_seed(seed)
-    latents = torch.randn(
-        (1, action_horizon, action_dim),
-        generator=generator,
-        dtype=torch.float32,
+    rng = np.random.default_rng(seed)
+    latents_action = np.ascontiguousarray(
+        rng.standard_normal(
+            (1, action_horizon, action_dim),
+            dtype=np.float32,
+        ).astype(np.float16)
     )
-    latents_action = np.ascontiguousarray(latents.numpy().astype(np.float16))
     timestep_action, scheduler_deltas = _build_schedule(
         steps=steps,
         scheduler_shift=scheduler_shift,
@@ -495,7 +530,6 @@ def prepare_fastwam_request(
         "runtime_mode": "python_wrapper_pybind_cpp_runtime",
         "instruction": resolved_instruction,
         "engine_dir": str(engine_dir),
-        "checkpoint": str(checkpoint.expanduser().resolve()),
         "dataset_stats": str(dataset_stats.expanduser().resolve()),
         "steps": steps,
         "warmup": warmup,
@@ -510,8 +544,6 @@ def prepare_fastwam_request(
             "shift": scheduler_shift,
             "deltas": scheduler_deltas.tolist(),
         },
-        "proprio_source": proprio_source,
-        "normalized_proprio_shape": list(proprio.shape),
     }
     metadata.update(source_metadata)
     metadata.update(text_metadata)

@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 import sys
 
-from pi_cpp.offline.common import add_output_args, write_outputs
+import pi_cpp as picpp
 
-DEFAULT_FASTWAM_ENGINE_DIR = Path("assets/fastwam_robotwin/engines")
+from pi_cpp.offline.common import add_output_args, write_outputs
+from pi_cpp.offline.fastwam_inputs import _load_lerobot_sample, _load_npz_sample
+from pi_cpp.runner_wrapper import DEFAULT_FASTWAM_MODEL_DIR
 
 
 def add_fastwam_offline_args(
@@ -36,22 +38,8 @@ def add_fastwam_offline_args(
     parser.add_argument("--right-camera-key")
     parser.add_argument("--state-key")
     parser.add_argument("--instruction-key")
-    parser.add_argument("--engine-dir", type=Path, default=DEFAULT_FASTWAM_ENGINE_DIR)
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--proprio-encoder-cache", type=Path, default=Path("artifacts/fastwam/proprio_encoder.pt"))
-    parser.add_argument("--dataset-stats", type=Path, required=True)
+    parser.add_argument("--model-dir", type=Path, default=DEFAULT_FASTWAM_MODEL_DIR)
     parser.add_argument("--instruction")
-    parser.add_argument("--text-cache-dir", type=Path, required=True)
-    parser.add_argument("--text-cache-encoder-id", default="wan22ti2v5b")
-    parser.add_argument("--text-context-len", type=int, default=128)
-    parser.add_argument("--steps", "--num-inference-steps", dest="steps", type=int, default=10)
-    parser.add_argument("--action-horizon", type=int, default=32)
-    parser.add_argument("--action-dim", type=int, default=14)
-    parser.add_argument("--scheduler-shift", type=float, default=5.0)
-    parser.add_argument("--num-train-timesteps", type=int, default=1000)
-    parser.add_argument("--warmup", type=int, default=0)
-    parser.add_argument("--iters", type=int, default=1)
-    parser.add_argument("--seed", type=int, default=1234)
     if include_outputs:
         add_output_args(parser)
     return parser
@@ -62,23 +50,36 @@ def main() -> int:
     add_fastwam_offline_args(parser)
     args = parser.parse_args()
 
-    from pi_cpp.offline.runtime import run_fastwam_once
+    if args.dataset is not None:
+        source_sample, sample_instruction, source_metadata = _load_lerobot_sample(
+            dataset=args.dataset,
+            episode_index=args.episode_index,
+            frame_index=args.frame_index,
+            revision=args.revision,
+            video_backend="pyav",
+            head_camera_key=args.head_camera_key,
+            left_camera_key=args.left_camera_key,
+            right_camera_key=args.right_camera_key,
+            state_key=args.state_key,
+            instruction_key=args.instruction_key,
+            instruction=args.instruction,
+        )
+    else:
+        source_sample, sample_instruction, source_metadata = _load_npz_sample(args.sample)
 
-    run = run_fastwam_once(
-        checkpoint=args.checkpoint,
-        dataset_stats=args.dataset_stats,
-        text_cache_dir=args.text_cache_dir,
-        dataset=args.dataset,
-        sample=args.sample,
-        episode_index=args.episode_index,
-        frame_index=args.frame_index,
-        revision=args.revision,
-        engine_dir=args.engine_dir,
-        instruction=args.instruction,
+    resolved_instruction = args.instruction or sample_instruction
+    runner = picpp.build_fastwam_runner(model_dir=args.model_dir)
+    action = runner.run_once(
+        images=[source_sample["head_rgb"], source_sample["left_rgb"], source_sample["right_rgb"]],
+        prompt=resolved_instruction,
+        state=source_sample["state"],
     )
-    write_outputs(args, run.action, run.metadata)
-    print(json.dumps(run.metadata, indent=2, sort_keys=True))
-    return run.status_code
+    metadata = dict(runner.metadata)
+    metadata.update(source_metadata)
+    metadata["instruction"] = resolved_instruction
+    write_outputs(args, action, metadata)
+    print(json.dumps(metadata, indent=2, sort_keys=True))
+    return 0
 
 
 if __name__ == "__main__":

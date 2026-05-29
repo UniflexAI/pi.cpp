@@ -5,7 +5,7 @@
 namespace pi_cpp::fastwam {
 
 inline constexpr std::string_view kModelName = "fastwam";
-inline constexpr std::string_view kDefaultEngineDir = "assets/fastwam_robotwin/engines";
+inline constexpr std::string_view kDefaultEngineDir = "assets/fastwam_libero/engines";
 
 inline constexpr std::string_view kVaeStage = "vae_image_encoder";
 inline constexpr std::string_view kVideoPrefillStage = "video_prefill";

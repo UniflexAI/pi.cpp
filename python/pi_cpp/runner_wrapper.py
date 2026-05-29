@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -13,7 +15,21 @@ import pi_cpp as picpp
 from PIL import Image
 import sentencepiece
 
+DEFAULT_FASTWAM_MODEL_DIR = Path("assets/fastwam_libero")
 DEFAULT_PI05_MODEL_DIR = Path("assets/pi05")
+FASTWAM_ENGINE_DIR = "engines"
+FASTWAM_MANIFEST_PATH = "export_manifest.json"
+FASTWAM_INFERENCE_STEPS = 10
+FASTWAM_DATASET_STATS = "dataset_stats.json"
+FASTWAM_PROPRIO_ENCODER = "proprio_encoder.pt"
+FASTWAM_TEXT_CACHE_DIR = "text_embeds_cache/libero"
+FASTWAM_TEXT_CACHE_ENCODER_ID = "wan22ti2v5b"
+FASTWAM_DEFAULT_PROMPT = (
+    "A video recorded from a robot's point of view executing the following instruction: {task}"
+)
+FASTWAM_SCHEDULER_SHIFT = 5.0
+FASTWAM_NUM_TRAIN_TIMESTEPS = 1000
+FASTWAM_SEED = 1234
 PI05_ENGINE_DIR = "engines"
 PI05_TOKENIZER_PATH = "tokenizer.model"
 PI05_NORM_STATS_PATH = "norm_stats.json"
@@ -28,6 +44,306 @@ PI05_ACTION_DIM = 14
 PI05_MAX_ACTION_DIM = 32
 PI05_MANIFEST_PATH = "export_manifest.json"
 PI05_SUFFIX_IO_PATH = "io/suffix_step_io.json"
+
+
+@dataclass
+class FastWamRunnerWrapper:
+    model_dir: Path = DEFAULT_FASTWAM_MODEL_DIR
+
+    def __post_init__(self) -> None:
+        self.model_dir = Path(self.model_dir)
+        self.engine_dir = self.model_dir / FASTWAM_ENGINE_DIR
+        self.manifest = json.loads((self.model_dir / FASTWAM_MANIFEST_PATH).read_text())
+        self._stats: dict[str, Any] | None = None
+        self.proprio_encoder_path = self.model_dir / FASTWAM_PROPRIO_ENCODER
+        self._runner = picpp.FastWamOfflineRunner(self.engine_dir)
+        self._runner.load()
+        self._input_shapes = self._runner.input_shapes()
+        input_image_shape = self._input_shapes["input_image"]
+        latents_shape = self._input_shapes["latents_action"]
+        context_shape = self._input_shapes["context"]
+        self.context_dim = int(context_shape[2])
+        self.image_height = int(input_image_shape[2])
+        self.image_width = int(input_image_shape[3])
+        if self.image_width == self.image_height * 2:
+            self.image_layout = "horizontal_2cam"
+            self.camera_count = 2
+        else:
+            self.image_layout = "robotwin_3cam_mosaic"
+            self.camera_count = 3
+        self.context_len = int(context_shape[1]) - 1
+        self.text_context_mode = str(self.manifest["metadata"].get("text_context", ""))
+        self.text_cache_dir = self.model_dir / FASTWAM_TEXT_CACHE_DIR
+        self.proprio_encoder_weight, self.proprio_encoder_bias = self._load_proprio_encoder()
+        self.inference_steps = int(self.manifest["loop"]["steps"])
+        self.scheduler_shift = float(self.manifest["metadata"]["scheduler"]["action"]["infer_shift"])
+        self.num_train_timesteps = int(self.manifest["metadata"]["scheduler"]["action"]["num_train_timesteps"])
+        self._action_horizon = int(latents_shape[1])
+        self._action_dim = int(latents_shape[2])
+        self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
+
+    @property
+    def input_shapes(self) -> dict[str, list[int]]:
+        return self._input_shapes
+
+    @property
+    def num_cameras(self) -> int:
+        return self.camera_count
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        return self.image_height, self.image_width
+
+    @property
+    def state_dim(self) -> int:
+        return len(self._stats_data()["state"]["default"]["global_mean"])
+
+    @property
+    def action_horizon(self) -> int:
+        return self._action_horizon
+
+    @property
+    def action_dim(self) -> int:
+        return self._action_dim
+
+    def _stats_data(self) -> dict[str, Any]:
+        if self._stats is None:
+            self._stats = json.loads((self.model_dir / FASTWAM_DATASET_STATS).read_text())
+        return self._stats
+
+    def _prepare_images(self, images: list[Any] | tuple[Any, ...]) -> np.ndarray:
+        assert len(images) == self.camera_count, (self.camera_count, len(images))
+
+        if self.image_layout == "horizontal_2cam":
+            left = self._resize_rgb_to(images[0], width=self.image_width // 2, height=self.image_height)
+            right = self._resize_rgb_to(
+                images[1],
+                width=self.image_width - self.image_width // 2,
+                height=self.image_height,
+            )
+            image = np.concatenate([left, right], axis=2)
+            return np.ascontiguousarray((image[None] * 2.0 - 1.0).astype(np.float16))
+
+        head_height = self.image_height * 2 // 3
+        wrist_height = self.image_height - head_height
+        wrist_width = self.image_width // 2
+        head = self._resize_rgb_to(images[0], width=self.image_width, height=head_height)
+        left = self._resize_rgb_to(images[1], width=wrist_width, height=wrist_height)
+        right = self._resize_rgb_to(images[2], width=self.image_width - wrist_width, height=wrist_height)
+        bottom = np.concatenate([left, right], axis=2)
+        mosaic = np.concatenate([head, bottom], axis=1)
+        return np.ascontiguousarray((mosaic[None] * 2.0 - 1.0).astype(np.float16))
+
+    def _resize_rgb_to(self, value: Any, *, width: int, height: int) -> np.ndarray:
+        image = np.asarray(value)
+        if image.ndim == 4:
+            image = image[0]
+        if image.shape[-1] == 3 and image.shape[0] != 3:
+            image = np.moveaxis(image, -1, 0)
+        image = image.astype(np.float32)
+        if image.max(initial=0.0) > 1.0:
+            image = image / 255.0
+        encoded = np.moveaxis(np.clip(image * 255.0, 0.0, 255.0).astype(np.uint8), 0, -1)
+        resized = Image.fromarray(encoded, mode="RGB").resize((width, height), Image.Resampling.BILINEAR)
+        return np.moveaxis(np.asarray(resized, dtype=np.float32) / 255.0, -1, 0)
+
+    def _format_prompt(self, prompt: str | None) -> str:
+        if prompt is None:
+            raise ValueError("FastWAM prompt is required for precomputed text context cache lookup")
+        text = str(prompt).strip()
+        if not text:
+            raise ValueError("FastWAM prompt cannot be empty")
+        if text.startswith("A video recorded from a robot's point of view"):
+            return text
+        return FASTWAM_DEFAULT_PROMPT.format(task=text)
+
+    def _text_cache_path(self, prompt: str | None) -> tuple[Path, str]:
+        formatted_prompt = self._format_prompt(prompt)
+        digest = hashlib.sha256(formatted_prompt.encode("utf-8")).hexdigest()
+        filename = f"{digest}.t5_len{self.context_len}.{FASTWAM_TEXT_CACHE_ENCODER_ID}.pt"
+        return self.text_cache_dir / filename, formatted_prompt
+
+    def _read_text_cache_pt(self, path: Path) -> tuple[np.ndarray, np.ndarray]:
+        context_values = self.context_len * self.context_dim
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            root = names[0].split("/", 1)[0]
+            context_bytes = archive.read(f"{root}/data/0")
+            if len(context_bytes) == context_values * 2:
+                context_dtype = "<f2"
+            elif len(context_bytes) == context_values * 4:
+                context_dtype = "<f4"
+            else:
+                raise ValueError(
+                    f"FastWAM text context cache {path} has {len(context_bytes)} context bytes, "
+                    f"expected {context_values * 2} or {context_values * 4}"
+                )
+            context = np.frombuffer(context_bytes, dtype=np.dtype(context_dtype))
+            mask_bytes = archive.read(f"{root}/data/1")
+            if len(mask_bytes) == self.context_len:
+                mask = np.frombuffer(mask_bytes, dtype=np.bool_)
+            elif len(mask_bytes) == self.context_len * 2:
+                mask = np.frombuffer(mask_bytes, dtype=np.dtype("<i2")).astype(np.bool_)
+            elif len(mask_bytes) == self.context_len * 4:
+                mask = np.frombuffer(mask_bytes, dtype=np.dtype("<i4")).astype(np.bool_)
+            else:
+                raise ValueError(
+                    f"FastWAM text context cache {path} has {len(mask_bytes)} mask bytes, "
+                    f"expected {self.context_len}, {self.context_len * 2}, or {self.context_len * 4}"
+                )
+        assert context.size == context_values, (context.size, context_values, path)
+        assert mask.size == self.context_len, (mask.size, self.context_len, path)
+        context = context.reshape(1, self.context_len, self.context_dim).astype(np.float16)
+        mask = mask.reshape(1, self.context_len).astype(np.bool_)
+        context[:, ~mask[0], :] = 0.0
+        return np.ascontiguousarray(context), np.ascontiguousarray(np.ones_like(mask, dtype=np.bool_))
+
+    def _load_context(self, prompt: str | None) -> tuple[np.ndarray, np.ndarray]:
+        cache_path, formatted_prompt = self._text_cache_path(prompt)
+        if not cache_path.exists():
+            raise FileNotFoundError(
+                f"Missing FastWAM text context cache for prompt {formatted_prompt!r}: {cache_path}"
+            )
+        context, context_mask = self._read_text_cache_pt(cache_path)
+        self.metadata.update(
+            {
+                "text_context": "precomputed_t5_cache",
+                "text_cache_path": str(cache_path),
+                "prompt": formatted_prompt,
+            }
+        )
+        return context, context_mask
+
+    def _normalize_state(self, state: Any) -> np.ndarray:
+        stats = self._stats_data()["state"]["default"]
+        mean = np.asarray(stats["global_mean"], dtype=np.float32).reshape(1, -1)
+        std = np.asarray(stats["global_std"], dtype=np.float32).reshape(1, -1)
+        state_array = np.asarray(state, dtype=np.float32).reshape(1, -1)
+        return np.ascontiguousarray(np.clip((state_array - mean) / (std + 1e-8), -5.0, 5.0))
+
+    def _append_proprio(self, context: np.ndarray, context_mask: np.ndarray, state: Any) -> tuple[np.ndarray, np.ndarray]:
+        proprio = self._normalize_state(state)
+        proprio_token = (
+            proprio.astype(np.float32) @ self.proprio_encoder_weight.T + self.proprio_encoder_bias
+        ).astype(np.float16)[:, None, :]
+        proprio_mask = np.ones((1, 1), dtype=np.bool_)
+        return (
+            np.ascontiguousarray(np.concatenate([context, proprio_token], axis=1)),
+            np.ascontiguousarray(np.concatenate([context_mask, proprio_mask], axis=1)),
+        )
+
+    @staticmethod
+    def _read_torch_storage_tensor(archive: zipfile.ZipFile, name: str, *, expected_values: int) -> np.ndarray:
+        data = archive.read(name)
+        if len(data) == expected_values * 2:
+            dtype = "<f2"
+        elif len(data) == expected_values * 4:
+            dtype = "<f4"
+        else:
+            raise ValueError(
+                f"FastWAM proprio encoder tensor {name} has {len(data)} bytes, "
+                f"expected {expected_values * 2} or {expected_values * 4}"
+            )
+        return np.frombuffer(data, dtype=np.dtype(dtype)).astype(np.float32)
+
+    def _load_proprio_encoder(self) -> tuple[np.ndarray, np.ndarray]:
+        state_dim = self.state_dim
+        weight_values = self.context_dim * state_dim
+        bias_values = self.context_dim
+        with zipfile.ZipFile(self.proprio_encoder_path.expanduser()) as archive:
+            root = archive.namelist()[0].split("/", 1)[0]
+            weight = self._read_torch_storage_tensor(
+                archive,
+                f"{root}/data/0",
+                expected_values=weight_values,
+            ).reshape(self.context_dim, state_dim)
+            bias = self._read_torch_storage_tensor(
+                archive,
+                f"{root}/data/1",
+                expected_values=bias_values,
+            ).reshape(self.context_dim)
+        assert weight.shape == (self.context_dim, state_dim), (weight.shape, self.context_dim, state_dim)
+        assert bias.shape == (self.context_dim,), (bias.shape, self.context_dim)
+        return (
+            np.ascontiguousarray(weight),
+            np.ascontiguousarray(bias),
+        )
+
+    def _action_denorm(self) -> tuple[np.ndarray, np.ndarray]:
+        stats = self._stats_data()["action"]["default"]
+        mean = np.asarray(stats["global_mean"], dtype=np.float32).reshape(-1)
+        std = np.asarray(stats["global_std"], dtype=np.float32).reshape(-1)
+        return np.ascontiguousarray(mean), np.ascontiguousarray(std)
+
+    def _scheduler_deltas(self) -> np.ndarray:
+        u_steps = np.linspace(1.0, 0.0, self.inference_steps + 1, dtype=np.float32)
+        sigma_steps = self.scheduler_shift * u_steps / (
+            1.0 + (self.scheduler_shift - 1.0) * u_steps
+        )
+        return np.ascontiguousarray((sigma_steps[1:] - sigma_steps[:-1]).astype(np.float32))
+
+    def _timestep_action(self) -> np.ndarray:
+        u_steps = np.linspace(1.0, 0.0, self.inference_steps + 1, dtype=np.float32)
+        sigma_steps = self.scheduler_shift * u_steps / (
+            1.0 + (self.scheduler_shift - 1.0) * u_steps
+        )
+        timesteps = (sigma_steps[:-1] * float(self.num_train_timesteps)).astype(np.float16)
+        return np.ascontiguousarray(timesteps.reshape(self.inference_steps, 1))
+
+    def run_once(
+        self,
+        *,
+        images: list[Any] | tuple[Any, ...] | None = None,
+        prompt: str | None = None,
+        state: Any | None = None,
+    ):
+        preprocess_start = perf_counter()
+        context, context_mask = self._load_context(prompt)
+        context, context_mask = self._append_proprio(context, context_mask, state)
+        rng = np.random.default_rng(FASTWAM_SEED)
+        latents_action = np.ascontiguousarray(
+            rng.standard_normal(
+                (1, self.action_horizon, self.action_dim),
+                dtype=np.float32,
+            ).astype(np.float16)
+        )
+        tensors = {
+            "input_image": self._prepare_images(images),
+            "context": context,
+            "context_mask": context_mask,
+            "latents_action": latents_action,
+            "timestep_action": self._timestep_action(),
+        }
+        scheduler_deltas = self._scheduler_deltas()
+        action_mean, action_std = self._action_denorm()
+        preprocess_ms = (perf_counter() - preprocess_start) * 1000.0
+
+        result = self._runner.run_once(
+            tensors,
+            scheduler_deltas,
+            action_mean,
+            action_std,
+            self.inference_steps,
+            self.action_dim,
+        )
+        postprocess_start = perf_counter()
+        actions = np.asarray(result.action, dtype=np.float32).reshape(result.action_shape)
+        postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
+        self.metadata = {
+            "model": "fastwam",
+            "model_dir": str(self.model_dir),
+            "engine_dir": str(self.engine_dir),
+            "steps": self.inference_steps,
+            "action_dim": self.action_dim,
+            "text_context": self.metadata.get("text_context", self.text_context_mode),
+            "text_cache_path": self.metadata.get("text_cache_path"),
+            "prompt": self.metadata.get("prompt"),
+            "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+            "preprocess_ms": preprocess_ms,
+            "postprocess_ms": postprocess_ms,
+            **result.to_dict(),
+        }
+        return actions[0]
 
 
 @dataclass(frozen=True)
@@ -301,4 +617,13 @@ def build_pi05_runner(
 ) -> Pi05RunnerWrapper:
     return Pi05RunnerWrapper(
         model_dir=DEFAULT_PI05_MODEL_DIR if model_dir is None else Path(model_dir),
+    )
+
+
+def build_fastwam_runner(
+    *,
+    model_dir: str | Path | None = None,
+) -> FastWamRunnerWrapper:
+    return FastWamRunnerWrapper(
+        model_dir=DEFAULT_FASTWAM_MODEL_DIR if model_dir is None else Path(model_dir),
     )

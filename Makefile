@@ -14,8 +14,8 @@ PREFIX_EMBED_ENGINE ?= $(PI_ENGINE_DIR)/prefix_embed.engine
 PREFIX_LM_ENGINE ?= $(PI_ENGINE_DIR)/prefix_lm.engine
 SUFFIX_STEP_ENGINE ?= $(PI_ENGINE_DIR)/suffix_step.engine
 
-FASTWAM_ONNX_DIR ?= assets/fastwam_robotwin/onnx
-FASTWAM_ENGINE_DIR ?= assets/fastwam_robotwin/engines
+FASTWAM_ONNX_DIR ?= assets/fastwam_libero/onnx
+FASTWAM_ENGINE_DIR ?= assets/fastwam_libero/engines
 
 VAE_IMAGE_ENCODER_ONNX ?= $(FASTWAM_ONNX_DIR)/vae_image_encoder.onnx
 VIDEO_PREFILL_ONNX ?= $(FASTWAM_ONNX_DIR)/video_prefill.onnx
@@ -57,7 +57,7 @@ $(VAE_IMAGE_ENCODER_ENGINE): | $(FASTWAM_ENGINE_DIR)
 	trtexec --onnx=$(VAE_IMAGE_ENCODER_ONNX) --saveEngine=$@ $(TRT_FLAGS)
 
 $(VIDEO_PREFILL_ENGINE): | $(FASTWAM_ENGINE_DIR)
-	trtexec --onnx=$(VIDEO_PREFILL_ONNX) --saveEngine=$@ $(TRT_FLAGS)
+	trtexec --onnx=$(VIDEO_PREFILL_ONNX) --saveEngine=$@ $(TRT_FLAGS) --outputIOFormats=fp16:chw
 
 $(ACTION_STEP_ENGINE): | $(FASTWAM_ENGINE_DIR)
 	trtexec --onnx=$(ACTION_STEP_ONNX) --saveEngine=$@ $(TRT_FLAGS)

@@ -4,12 +4,13 @@ C++/TensorRT runtime for robot policies.
 
 ## Runtime Interface
 
-`picpp latency` reports PI0.5 wrapper latency on mock data. `picpp eval`
+`picpp latency` reports PI0.5 and FastWAM wrapper latency on mock data. `picpp eval`
 iterates over a LeRobot dataset and reports aggregate deploy-vs-GT action
 metrics through the Python wrapper -> pybind -> C++ TensorRT runtime path.
 
 ```bash
 uv run picpp latency --model pi05
+uv run picpp latency --model fastwam
 
 uv run picpp eval --model pi05 --dataset lerobot/aloha_static_candy --model-dir assets/pi05
 ```
@@ -48,6 +49,38 @@ assets/pi05/
 `tokenizer.model` and `norm_stats.json` are read by the Python wrapper. The C++
 runtime receives only tensors and returns the normalized action chunk; action
 unnormalization and ALOHA postprocessing stay in Python.
+
+## FastWAM Latency Path
+
+The current FastWAM latency path is:
+
+```text
+uv run picpp latency --model fastwam
+  -> python/pi_cpp/cli.py
+  -> python/pi_cpp/commands/latency.py
+  -> python/pi_cpp/runner_wrapper.py
+  -> pybind FastWamOfflineRunner.run_once(tensors)
+  -> C++ FastWamOfflineRunner::RunOnce
+  -> TensorRT vae_image_encoder / video_prefill / action_step_dynamic_kv
+```
+
+The model package is convention-based:
+
+```text
+assets/fastwam_libero/
+  export_manifest.json
+  dataset_stats.json
+  proprio_encoder.pt
+  io/
+  engines/
+    vae_image_encoder.engine
+    video_prefill.engine
+    action_step_dynamic_kv.engine
+  onnx/
+    vae_image_encoder.onnx
+    video_prefill.onnx
+    action_step_dynamic_kv.onnx
+```
 
 ## Use PI
 
@@ -99,9 +132,9 @@ make onnx_fastwam \
 Expected ONNX files:
 
 ```text
-work/exports/fastwam_robotwin/onnx/vae_image_encoder.onnx
-work/exports/fastwam_robotwin/onnx/video_prefill.onnx
-work/exports/fastwam_robotwin/onnx/action_step_dynamic_kv.onnx
+assets/fastwam_libero/onnx/vae_image_encoder.onnx
+assets/fastwam_libero/onnx/video_prefill.onnx
+assets/fastwam_libero/onnx/action_step_dynamic_kv.onnx
 ```
 
 2. Compile ONNX to TensorRT engines:
@@ -116,9 +149,9 @@ make engines_fastwam \
 This writes:
 
 ```text
-assets/fastwam_robotwin/engines/vae_image_encoder.engine
-assets/fastwam_robotwin/engines/video_prefill.engine
-assets/fastwam_robotwin/engines/action_step_dynamic_kv.engine
+assets/fastwam_libero/engines/vae_image_encoder.engine
+assets/fastwam_libero/engines/video_prefill.engine
+assets/fastwam_libero/engines/action_step_dynamic_kv.engine
 ```
 
 3. Run one LeRobot dataset sample through the C++ runtime:
@@ -126,10 +159,9 @@ assets/fastwam_robotwin/engines/action_step_dynamic_kv.engine
 ```bash
 uv run pi-fastwam-offline-run \
   --dataset <lerobot_repo_id> \
-  --engine-dir assets/fastwam_robotwin/engines \
-  --checkpoint /path/to/fastwam_checkpoint.pt \
+  --engine-dir assets/fastwam_libero/engines \
   --dataset-stats /path/to/dataset_stats.json \
-  --text-cache-dir /path/to/text_embeds_cache/robotwin \
+  --text-cache-dir /path/to/text_embeds_cache/libero \
   --warmup 3 \
   --iters 10
 ```

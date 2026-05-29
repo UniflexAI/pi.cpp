@@ -61,6 +61,7 @@ class FastWamOfflineRunner {
   Status Load();
   Status RunOnce(const FastWamOfflineRequest& request, FastWamRunResult* result);
 
+  [[nodiscard]] std::vector<TensorSpec> input_specs() const;
   [[nodiscard]] double load_ms() const;
 
  private:

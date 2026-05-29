@@ -8,11 +8,19 @@ local_data/
 datasets/
 data/
 **/.venv/
+.cache/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 .venv/
+.cache/
+
+# Default image is FastWAM LIBERO; keep PI0.5 assets out of the build context.
+assets/pi05/
+assets/pi05_*/
+assets/pi05_libero/
+checkpoints/
 
 # Generated engines are GPU/TensorRT specific and rebuilt on first run.
 assets/**/engines/
