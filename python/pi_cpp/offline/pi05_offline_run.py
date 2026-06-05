@@ -2,15 +2,13 @@
 """Small PI0.5 offline runner over the public pi_cpp wrapper."""
 
 from __future__ import annotations
-
+import sys
 import numpy as np
-
+import pi_cpp as picpp
 from pi_cpp.runner_wrapper import DEFAULT_PI05_MODEL_DIR
 
 
 def main() -> int:
-    import pi_cpp as picpp
-
     images = [np.random.rand(3, 224, 224).astype(np.float32) for _ in range(3)]
     state = np.zeros(14, dtype=np.float32)
 
@@ -27,6 +25,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main())

@@ -77,6 +77,7 @@ target_sources(pi_cpp_runtime PRIVATE
   src/engine/trt_engine_tensorrt.cpp
   src/runtime/fastwam_offline_tensorrt.cpp
   src/runtime/pi05_offline_tensorrt.cpp
+  src/runtime/qwenvla_offline_tensorrt.cpp
   src/runtime/smolvla_offline_tensorrt.cpp
   src/runtime/utils/tensorrt_runtime.cpp
 )

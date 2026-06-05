@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -23,20 +22,15 @@ struct SmolVlaStageTimers {
 };
 
 struct SmolVlaOfflineRequest {
-  HostTensor camera1;
-  HostTensor camera2;
-  HostTensor camera3;
-  HostTensor camera1_mask;
-  HostTensor camera2_mask;
-  HostTensor camera3_mask;
-  HostTensor language_tokens;
-  HostTensor language_masks;
+  HostTensor image;
+  HostTensor image_mask;
+  HostTensor tokenized_prompt;
+  HostTensor tokenized_prompt_mask;
   HostTensor state;
   HostTensor x_t;
   std::vector<float> action_mean;
   std::vector<float> action_std;
   int action_dim = smolvla::kDefaultActionDim;
-  int steps = smolvla::kDefaultDenoiseSteps;
 };
 
 struct SmolVlaRunResult {
@@ -63,38 +57,28 @@ class SmolVlaOfflineRunner {
   Status RunOnce(const SmolVlaOfflineRequest& request, SmolVlaRunResult* result);
 
   [[nodiscard]] double load_ms() const;
+  [[nodiscard]] std::vector<TensorSpec> input_specs() const;
 
  private:
   std::filesystem::path engine_dir_;
   double load_ms_ = 0.0;
   TrtEngine prefix_embed_;
   TrtEngine prefix_lm_;
-  TrtEngine suffix_step_;
+  TrtEngine suffix_loop_;
   runtime::StageWorkspace prefix_embed_workspace_;
   runtime::StageWorkspace prefix_lm_workspace_;
-  runtime::StageWorkspace suffix_step_workspace_;
+  runtime::StageWorkspace suffix_loop_workspace_;
   runtime::StagePlan prefix_embed_plan_;
   runtime::StagePlan prefix_lm_plan_;
-  runtime::StagePlan suffix_step_plan_;
+  runtime::StagePlan suffix_loop_plan_;
   SmolVlaStageTimers timers_;
   runtime::CudaStream stream_;
-  runtime::DeviceTensor camera1_;
-  runtime::DeviceTensor camera2_;
-  runtime::DeviceTensor camera3_;
-  runtime::DeviceTensor camera1_mask_;
-  runtime::DeviceTensor camera2_mask_;
-  runtime::DeviceTensor camera3_mask_;
-  runtime::DeviceTensor language_tokens_;
-  runtime::DeviceTensor language_masks_;
+  runtime::DeviceTensor image_;
+  runtime::DeviceTensor image_mask_;
+  runtime::DeviceTensor tokenized_prompt_;
+  runtime::DeviceTensor tokenized_prompt_mask_;
   runtime::DeviceTensor state_;
-  std::array<runtime::DeviceTensor, 2> x_t_buffers_;
-  runtime::DeviceTensor timestep_;
-  std::size_t suffix_x_t_input_index_ = 0;
-  std::size_t suffix_x_t_next_output_index_ = 0;
+  runtime::DeviceTensor x_t_;
 };
-
-Status RunSmolVlaOnce(const std::filesystem::path& engine_dir,
-                      const SmolVlaOfflineRequest& request,
-                      SmolVlaRunResult* result);
 
 }  // namespace pi_cpp

@@ -2,7 +2,6 @@
 
 #include <cuda_runtime_api.h>
 
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -26,25 +25,16 @@ using runtime::StagePlan;
 using runtime::StageWorkspace;
 
 Status ValidateSmolVlaRequest(const SmolVlaOfflineRequest& request) {
-  if (request.steps <= 0) return Status::InvalidArgument("SmolVLA steps must be positive");
   if (request.action_dim <= 0) return Status::InvalidArgument("SmolVLA action_dim must be positive");
-  if (request.camera1.data.empty()) return Status::InvalidArgument("SmolVLA request is missing camera1 tensor data");
-  if (request.camera2.data.empty()) return Status::InvalidArgument("SmolVLA request is missing camera2 tensor data");
-  if (request.camera3.data.empty()) return Status::InvalidArgument("SmolVLA request is missing camera3 tensor data");
-  if (request.camera1_mask.data.empty()) {
-    return Status::InvalidArgument("SmolVLA request is missing camera1_mask tensor data");
+  if (request.image.data.empty()) return Status::InvalidArgument("SmolVLA request is missing image tensor data");
+  if (request.image_mask.data.empty()) {
+    return Status::InvalidArgument("SmolVLA request is missing image_mask tensor data");
   }
-  if (request.camera2_mask.data.empty()) {
-    return Status::InvalidArgument("SmolVLA request is missing camera2_mask tensor data");
+  if (request.tokenized_prompt.data.empty()) {
+    return Status::InvalidArgument("SmolVLA request is missing tokenized_prompt tensor data");
   }
-  if (request.camera3_mask.data.empty()) {
-    return Status::InvalidArgument("SmolVLA request is missing camera3_mask tensor data");
-  }
-  if (request.language_tokens.data.empty()) {
-    return Status::InvalidArgument("SmolVLA request is missing language_tokens tensor data");
-  }
-  if (request.language_masks.data.empty()) {
-    return Status::InvalidArgument("SmolVLA request is missing language_masks tensor data");
+  if (request.tokenized_prompt_mask.data.empty()) {
+    return Status::InvalidArgument("SmolVLA request is missing tokenized_prompt_mask tensor data");
   }
   if (request.state.data.empty()) return Status::InvalidArgument("SmolVLA request is missing state tensor data");
   if (request.x_t.data.empty()) return Status::InvalidArgument("SmolVLA request is missing x_t tensor data");
@@ -98,7 +88,8 @@ Status CopyDeviceTensorToFloatVector(const DeviceTensor& tensor, cudaStream_t st
   if (tensor.spec.dtype == DType::kFloat16) {
     std::vector<std::uint16_t> half_values(elements);
     RETURN_IF_ERROR(runtime::CopyDeviceToHost(tensor, half_values.data(), tensor.spec.NumBytes(), stream));
-    RETURN_IF_ERROR(runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed for " + tensor.spec.name));
+    RETURN_IF_ERROR(
+        runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed for " + tensor.spec.name));
     for (std::size_t index = 0; index < elements; ++index) (*values)[index] = HalfBitsToFloat(half_values[index]);
     return Status::Ok();
   }
@@ -135,18 +126,14 @@ Status DecodeAction(const DeviceTensor& x_t,
 
 Status RunSmolVlaStages(TrtEngine& prefix_embed,
                         TrtEngine& prefix_lm,
-                        TrtEngine& suffix_step,
-                        std::array<DeviceTensor, 2>* x_t_buffers,
-                        DeviceTensor* timestep,
+                        TrtEngine& suffix_loop,
                         StagePlan* prefix_embed_plan,
                         StagePlan* prefix_lm_plan,
-                        StagePlan* suffix_step_plan,
+                        StagePlan* suffix_loop_plan,
                         StageWorkspace* prefix_embed_workspace,
                         StageWorkspace* prefix_lm_workspace,
-                        StageWorkspace* suffix_step_workspace,
+                        StageWorkspace* suffix_loop_workspace,
                         SmolVlaStageTimers* timers,
-                        std::size_t suffix_x_t_input_index,
-                        std::size_t suffix_x_t_next_output_index,
                         cudaStream_t stream,
                         const SmolVlaOfflineRequest& request,
                         SmolVlaRunResult* result) {
@@ -158,27 +145,20 @@ Status RunSmolVlaStages(TrtEngine& prefix_embed,
   RETURN_IF_ERROR(runtime::RunStage(prefix_lm, prefix_lm_plan, prefix_lm_workspace, stream));
   RETURN_IF_ERROR(timers->prefix_lm.Stop(stream));
 
-  DeviceTensor* current_x_t = &(*x_t_buffers)[0];
-  DeviceTensor* next_x_t = &(*x_t_buffers)[1];
-
   RETURN_IF_ERROR(timers->suffix_loop.Start(stream));
-  for (int step = 0; step < request.steps; ++step) {
-    const float time = 1.0F - static_cast<float>(step) / static_cast<float>(request.steps);
-    RETURN_IF_ERROR(runtime::SetFloat32Scalar(timestep, time, stream));
-
-    suffix_step_plan->input_views[suffix_x_t_input_index] = current_x_t->view();
-    suffix_step_workspace->output_views[suffix_x_t_next_output_index] = next_x_t->view();
-
-    RETURN_IF_ERROR(runtime::RunStage(suffix_step, suffix_step_plan, suffix_step_workspace, stream));
-    std::swap(current_x_t, next_x_t);
-  }
+  RETURN_IF_ERROR(runtime::RunStage(suffix_loop, suffix_loop_plan, suffix_loop_workspace, stream));
   RETURN_IF_ERROR(timers->suffix_loop.Stop(stream));
 
-  RETURN_IF_ERROR(DecodeAction(*current_x_t, request, stream, &result->action));
+  auto x_t_out = suffix_loop_workspace->named_outputs.find(std::string(smolvla::kSuffixLoopOutputXT));
+  if (x_t_out == suffix_loop_workspace->named_outputs.end()) {
+    return Status::InvalidArgument("suffix_loop output contract is missing " +
+                                   std::string(smolvla::kSuffixLoopOutputXT));
+  }
+  RETURN_IF_ERROR(DecodeAction(*x_t_out->second, request, stream, &result->action));
   RETURN_IF_ERROR(timers->prefix_embed.ElapsedMs(&result->prefix_embed_ms));
   RETURN_IF_ERROR(timers->prefix_lm.ElapsedMs(&result->prefix_lm_ms));
   RETURN_IF_ERROR(timers->suffix_loop.ElapsedMs(&result->suffix_loop_ms));
-  result->action_shape = {current_x_t->spec.shape.dims[0], current_x_t->spec.shape.dims[1], request.action_dim};
+  result->action_shape = {x_t_out->second->spec.shape.dims[0], x_t_out->second->spec.shape.dims[1], request.action_dim};
   return Status::Ok();
 }
 
@@ -194,7 +174,7 @@ SmolVlaOfflineRunner::SmolVlaOfflineRunner(std::filesystem::path engine_dir)
     : engine_dir_(std::move(engine_dir)),
       prefix_embed_(engine_dir_ / std::string(smolvla::kPrefixEmbedEngine)),
       prefix_lm_(engine_dir_ / std::string(smolvla::kPrefixLmEngine)),
-      suffix_step_(engine_dir_ / std::string(smolvla::kSuffixStepEngine)) {}
+      suffix_loop_(engine_dir_ / std::string(smolvla::kSuffixLoopEngine)) {}
 
 SmolVlaOfflineRunner::~SmolVlaOfflineRunner() = default;
 
@@ -202,53 +182,37 @@ Status SmolVlaOfflineRunner::Load() {
   auto start = std::chrono::steady_clock::now();
   RETURN_IF_ERROR(runtime::LoadEngine(&prefix_embed_));
   RETURN_IF_ERROR(runtime::LoadEngine(&prefix_lm_));
-  RETURN_IF_ERROR(runtime::LoadEngine(&suffix_step_));
+  RETURN_IF_ERROR(runtime::LoadEngine(&suffix_loop_));
 
   RETURN_IF_ERROR(runtime::PrepareStageWorkspace(prefix_embed_, &prefix_embed_workspace_));
   RETURN_IF_ERROR(runtime::PrepareStageWorkspace(prefix_lm_, &prefix_lm_workspace_));
-  RETURN_IF_ERROR(runtime::PrepareStageWorkspace(suffix_step_, &suffix_step_workspace_));
+  RETURN_IF_ERROR(runtime::PrepareStageWorkspace(suffix_loop_, &suffix_loop_workspace_));
   RETURN_IF_ERROR(timers_.Init());
   RETURN_IF_ERROR(stream_.Init());
 
-  const auto* camera1_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera1);
-  const auto* camera2_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera2);
-  const auto* camera3_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera3);
-  const auto* camera1_mask_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera1Mask);
-  const auto* camera2_mask_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera2Mask);
-  const auto* camera3_mask_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kCamera3Mask);
-  const auto* language_tokens_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kLanguageTokens);
-  const auto* language_masks_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kLanguageMasks);
+  const auto* image_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kImage);
+  const auto* image_mask_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kImageMask);
+  const auto* tokenized_prompt_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kTokenizedPrompt);
+  const auto* tokenized_prompt_mask_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kTokenizedPromptMask);
   const auto* state_spec = FindTensorSpec(prefix_embed_.inputs(), smolvla::kState);
-  const auto* x_t_spec = FindTensorSpec(suffix_step_.inputs(), smolvla::kSuffixStepInputXT);
-  const auto* timestep_spec = FindTensorSpec(suffix_step_.inputs(), smolvla::kSuffixStepInputTimestep);
-  if (camera1_spec == nullptr || camera2_spec == nullptr || camera3_spec == nullptr ||
-      camera1_mask_spec == nullptr || camera2_mask_spec == nullptr || camera3_mask_spec == nullptr ||
-      language_tokens_spec == nullptr || language_masks_spec == nullptr || state_spec == nullptr ||
-      x_t_spec == nullptr || timestep_spec == nullptr) {
+  const auto* x_t_spec = FindTensorSpec(suffix_loop_.inputs(), smolvla::kSuffixLoopInputXT);
+  if (image_spec == nullptr || image_mask_spec == nullptr || tokenized_prompt_spec == nullptr ||
+      tokenized_prompt_mask_spec == nullptr || state_spec == nullptr || x_t_spec == nullptr) {
     return Status::InvalidArgument("SmolVLA engine tensor contract is missing a required input tensor");
   }
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera1_spec, &camera1_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera2_spec, &camera2_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera3_spec, &camera3_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera1_mask_spec, &camera1_mask_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera2_mask_spec, &camera2_mask_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*camera3_mask_spec, &camera3_mask_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*language_tokens_spec, &language_tokens_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*language_masks_spec, &language_masks_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*image_spec, &image_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*image_mask_spec, &image_mask_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*tokenized_prompt_spec, &tokenized_prompt_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*tokenized_prompt_mask_spec, &tokenized_prompt_mask_));
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*state_spec, &state_));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*x_t_spec, &x_t_buffers_[0]));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*x_t_spec, &x_t_buffers_[1]));
-  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*timestep_spec, &timestep_));
+  RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*x_t_spec, &x_t_));
 
   RETURN_IF_ERROR(runtime::PrepareStagePlan(prefix_embed_, &prefix_embed_plan_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera1, camera1_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera2, camera2_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera3, camera3_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera1Mask, camera1_mask_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera2Mask, camera2_mask_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kCamera3Mask, camera3_mask_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kLanguageTokens, language_tokens_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kLanguageMasks, language_masks_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kImage, image_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kImageMask, image_mask_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kTokenizedPrompt, tokenized_prompt_));
+  RETURN_IF_ERROR(
+      runtime::BindStageInput(&prefix_embed_plan_, smolvla::kTokenizedPromptMask, tokenized_prompt_mask_));
   RETURN_IF_ERROR(runtime::BindStageInput(&prefix_embed_plan_, smolvla::kState, state_));
 
   RETURN_IF_ERROR(runtime::PrepareStagePlan(prefix_lm_, &prefix_lm_plan_));
@@ -264,32 +228,23 @@ Status SmolVlaOfflineRunner::Load() {
   RETURN_IF_ERROR(runtime::BindStageInput(&prefix_lm_plan_, smolvla::kPrefixPadMasks, *prefix_pad_masks->second));
   RETURN_IF_ERROR(runtime::BindStageInput(&prefix_lm_plan_, smolvla::kPrefixAttMasks, *prefix_att_masks->second));
 
-  RETURN_IF_ERROR(runtime::PrepareStagePlan(suffix_step_, &suffix_step_plan_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&suffix_step_plan_, smolvla::kSuffixStepInputXT, x_t_buffers_[0]));
-  RETURN_IF_ERROR(runtime::BindStageInput(&suffix_step_plan_, smolvla::kSuffixStepInputTimestep, timestep_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&suffix_step_plan_, smolvla::kPrefixPadMasks, *prefix_pad_masks->second));
-  RETURN_IF_ERROR(runtime::FindStageInputIndex(suffix_step_plan_, smolvla::kSuffixStepInputXT, &suffix_x_t_input_index_));
-  suffix_x_t_next_output_index_ = suffix_step_.outputs().size();
-  for (std::size_t index = 0; index < suffix_step_.outputs().size(); ++index) {
-    if (suffix_step_.outputs()[index].name == smolvla::kSuffixStepOutputXTNext) {
-      suffix_x_t_next_output_index_ = index;
-      break;
-    }
+  RETURN_IF_ERROR(runtime::PrepareStagePlan(suffix_loop_, &suffix_loop_plan_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&suffix_loop_plan_, smolvla::kSuffixLoopInputXT, x_t_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&suffix_loop_plan_, smolvla::kPrefixPadMasks, *prefix_pad_masks->second));
+  if (suffix_loop_workspace_.named_outputs.find(std::string(smolvla::kSuffixLoopOutputXT)) ==
+      suffix_loop_workspace_.named_outputs.end()) {
+    return Status::InvalidArgument("suffix_loop output contract is missing " +
+                                   std::string(smolvla::kSuffixLoopOutputXT));
   }
-  if (suffix_x_t_next_output_index_ == suffix_step_.outputs().size()) {
-    return Status::InvalidArgument("suffix_step output contract is missing " +
-                                   std::string(smolvla::kSuffixStepOutputXTNext));
-  }
-  for (const auto& spec : suffix_step_.inputs()) {
-    if (spec.name == smolvla::kSuffixStepInputXT || spec.name == smolvla::kSuffixStepInputTimestep ||
-        spec.name == smolvla::kPrefixPadMasks) {
+  for (const auto& spec : suffix_loop_.inputs()) {
+    if (spec.name == smolvla::kSuffixLoopInputXT || spec.name == smolvla::kPrefixPadMasks) {
       continue;
     }
     auto cache_it = prefix_lm_workspace_.named_outputs.find(spec.name);
     if (cache_it == prefix_lm_workspace_.named_outputs.end()) {
       return Status::InvalidArgument("missing suffix input: " + spec.name);
     }
-    RETURN_IF_ERROR(runtime::BindStageInput(&suffix_step_plan_, spec.name, *cache_it->second));
+    RETURN_IF_ERROR(runtime::BindStageInput(&suffix_loop_plan_, spec.name, *cache_it->second));
   }
 
   load_ms_ = runtime::ElapsedMs(start);
@@ -302,22 +257,18 @@ Status SmolVlaOfflineRunner::RunOnce(const SmolVlaOfflineRequest& request, SmolV
   result->load_ms = load_ms_;
 
   RETURN_IF_ERROR(ValidateSmolVlaRequest(request));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera1, &camera1_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera2, &camera2_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera3, &camera3_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera1_mask, &camera1_mask_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera2_mask, &camera2_mask_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.camera3_mask, &camera3_mask_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.language_tokens, &language_tokens_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.language_masks, &language_masks_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.image, &image_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.image_mask, &image_mask_, stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.tokenized_prompt, &tokenized_prompt_, stream_.get()));
+  RETURN_IF_ERROR(
+      runtime::CopyHostToDevice(request.tokenized_prompt_mask, &tokenized_prompt_mask_, stream_.get()));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.state, &state_, stream_.get()));
-  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.x_t, &x_t_buffers_[0], stream_.get()));
+  RETURN_IF_ERROR(runtime::CopyHostToDevice(request.x_t, &x_t_, stream_.get()));
 
   auto start = std::chrono::steady_clock::now();
-  Status status = RunSmolVlaStages(prefix_embed_, prefix_lm_, suffix_step_, &x_t_buffers_, &timestep_,
-                                   &prefix_embed_plan_, &prefix_lm_plan_, &suffix_step_plan_, &prefix_embed_workspace_,
-                                   &prefix_lm_workspace_, &suffix_step_workspace_, &timers_, suffix_x_t_input_index_,
-                                   suffix_x_t_next_output_index_, stream_.get(), request, result);
+  Status status = RunSmolVlaStages(prefix_embed_, prefix_lm_, suffix_loop_, &prefix_embed_plan_, &prefix_lm_plan_,
+                                   &suffix_loop_plan_, &prefix_embed_workspace_, &prefix_lm_workspace_,
+                                   &suffix_loop_workspace_, &timers_, stream_.get(), request, result);
   if (status.ok()) status = stream_.Synchronize();
   result->infer_ms = runtime::ElapsedMs(start);
   return status;
@@ -325,12 +276,15 @@ Status SmolVlaOfflineRunner::RunOnce(const SmolVlaOfflineRequest& request, SmolV
 
 double SmolVlaOfflineRunner::load_ms() const { return load_ms_; }
 
-Status RunSmolVlaOnce(const std::filesystem::path& engine_dir,
-                      const SmolVlaOfflineRequest& request,
-                      SmolVlaRunResult* result) {
-  SmolVlaOfflineRunner runner(engine_dir);
-  RETURN_IF_ERROR(runner.Load());
-  return runner.RunOnce(request, result);
+std::vector<TensorSpec> SmolVlaOfflineRunner::input_specs() const {
+  return {
+      image_.spec,
+      image_mask_.spec,
+      tokenized_prompt_.spec,
+      tokenized_prompt_mask_.spec,
+      state_.spec,
+      x_t_.spec,
+  };
 }
 
 }  // namespace pi_cpp

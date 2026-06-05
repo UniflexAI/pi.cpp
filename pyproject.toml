@@ -12,6 +12,7 @@ dependencies = [
   "datasets>=2.19",
   "numpy>=1.26,<2",
   "Pillow>=10",
+  "policy-websocket==0.1.0",
   "rich>=13.9",
   "sentencepiece>=0.2",
   "tyro>=0.9",
@@ -19,6 +20,15 @@ dependencies = [
 
 [project.optional-dependencies]
 lerobot = ["lerobot==0.3.3"]
+libero = [
+  "bddl==1.0.1",
+  "easydict==1.9",
+  "future==1.0.0",
+  "gym==0.25.2",
+  "matplotlib==3.10.9",
+  "mujoco==3.2.3",
+  "robosuite==1.4.1",
+]
 
 [project.scripts]
 picpp = "pi_cpp.cli:main"
@@ -26,8 +36,6 @@ pi_offline_run = "pi_cpp.offline.pi05_offline_run:main"
 pi05-offline-run = "pi_cpp.offline.pi05_offline_run:main"
 fastwam_offline_run = "pi_cpp.offline.fastwam_offline_run:main"
 pi-fastwam-offline-run = "pi_cpp.offline.fastwam_offline_run:main"
-smolvla_offline_run = "pi_cpp.offline.smolvla_offline_run:main"
-pi-smolvla-offline-run = "pi_cpp.offline.smolvla_offline_run:main"
 
 [tool.scikit-build]
 cmake.version = ">=3.22"

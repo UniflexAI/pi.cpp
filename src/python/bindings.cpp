@@ -13,6 +13,7 @@
 
 #include "pi_cpp/runtime/fastwam_offline.hpp"
 #include "pi_cpp/runtime/pi05_offline.hpp"
+#include "pi_cpp/runtime/qwenvla_offline.hpp"
 #include "pi_cpp/runtime/smolvla_offline.hpp"
 
 namespace py = pybind11;
@@ -97,6 +98,22 @@ py::dict InputShapesToDict(const pi_cpp::FastWamOfflineRunner& runner) {
   return out;
 }
 
+py::dict InputShapesToDict(const pi_cpp::QwenVlaOfflineRunner& runner) {
+  py::dict out;
+  for (const auto& spec : runner.input_specs()) {
+    out[py::str(spec.name)] = spec.shape.dims;
+  }
+  return out;
+}
+
+py::dict InputShapesToDict(const pi_cpp::SmolVlaOfflineRunner& runner) {
+  py::dict out;
+  for (const auto& spec : runner.input_specs()) {
+    out[py::str(spec.name)] = spec.shape.dims;
+  }
+  return out;
+}
+
 py::dict ResultToDict(const pi_cpp::FastWamRunResult& result) {
   py::dict out;
   out["load_ms"] = result.load_ms;
@@ -107,6 +124,17 @@ py::dict ResultToDict(const pi_cpp::FastWamRunResult& result) {
   out["action_decode_ms"] = result.action_decode_ms;
   out["kv_direct"] = result.kv_direct;
   out["kv_cast"] = result.kv_cast;
+  out["action_shape"] = result.action_shape;
+  out["action_size"] = result.action.size();
+  return out;
+}
+
+py::dict ResultToDict(const pi_cpp::QwenVlaRunResult& result) {
+  py::dict out;
+  out["load_ms"] = result.load_ms;
+  out["infer_ms"] = result.infer_ms;
+  out["backbone_ms"] = result.backbone_ms;
+  out["action_loop_ms"] = result.action_loop_ms;
   out["action_shape"] = result.action_shape;
   out["action_size"] = result.action.size();
   return out;
@@ -132,22 +160,17 @@ pi_cpp::SmolVlaOfflineRequest SmolVlaRequestFromPy(
     const py::dict& tensors,
     const py::array_t<float, py::array::c_style | py::array::forcecast>& action_mean,
     const py::array_t<float, py::array::c_style | py::array::forcecast>& action_std,
-    int steps,
     int action_dim) {
   pi_cpp::SmolVlaOfflineRequest request;
-  request.camera1 = HostTensorFromArray("camera1", DictArray(tensors, "camera1"));
-  request.camera2 = HostTensorFromArray("camera2", DictArray(tensors, "camera2"));
-  request.camera3 = HostTensorFromArray("camera3", DictArray(tensors, "camera3"));
-  request.camera1_mask = HostTensorFromArray("camera1_mask", DictArray(tensors, "camera1_mask"));
-  request.camera2_mask = HostTensorFromArray("camera2_mask", DictArray(tensors, "camera2_mask"));
-  request.camera3_mask = HostTensorFromArray("camera3_mask", DictArray(tensors, "camera3_mask"));
-  request.language_tokens = HostTensorFromArray("language_tokens", DictArray(tensors, "language_tokens"));
-  request.language_masks = HostTensorFromArray("language_masks", DictArray(tensors, "language_masks"));
+  request.image = HostTensorFromArray("image", DictArray(tensors, "image"));
+  request.image_mask = HostTensorFromArray("image_mask", DictArray(tensors, "image_mask"));
+  request.tokenized_prompt = HostTensorFromArray("tokenized_prompt", DictArray(tensors, "tokenized_prompt"));
+  request.tokenized_prompt_mask =
+      HostTensorFromArray("tokenized_prompt_mask", DictArray(tensors, "tokenized_prompt_mask"));
   request.state = HostTensorFromArray("state", DictArray(tensors, "state"));
   request.x_t = HostTensorFromArray("x_t", DictArray(tensors, "x_t"));
   request.action_mean = FloatVectorFromArray(action_mean);
   request.action_std = FloatVectorFromArray(action_std);
-  request.steps = steps;
   request.action_dim = action_dim;
   return request;
 }
@@ -226,6 +249,36 @@ PYBIND11_MODULE(_native, m) {
         return result;
       });
 
+  py::class_<pi_cpp::QwenVlaRunResult>(m, "QwenVlaResult")
+      .def_readonly("load_ms", &pi_cpp::QwenVlaRunResult::load_ms)
+      .def_readonly("infer_ms", &pi_cpp::QwenVlaRunResult::infer_ms)
+      .def_readonly("backbone_ms", &pi_cpp::QwenVlaRunResult::backbone_ms)
+      .def_readonly("action_loop_ms", &pi_cpp::QwenVlaRunResult::action_loop_ms)
+      .def_readonly("action_shape", &pi_cpp::QwenVlaRunResult::action_shape)
+      .def_readonly("action", &pi_cpp::QwenVlaRunResult::action)
+      .def("to_dict", py::overload_cast<const pi_cpp::QwenVlaRunResult&>(&ResultToDict));
+
+  py::class_<pi_cpp::QwenVlaOfflineRunner>(m, "QwenVlaOfflineRunner")
+      .def(py::init<std::filesystem::path>())
+      .def("load", [](pi_cpp::QwenVlaOfflineRunner& runner) {
+        ThrowIfError(runner.Load());
+      })
+      .def_property_readonly("load_ms", &pi_cpp::QwenVlaOfflineRunner::load_ms)
+      .def("input_shapes", py::overload_cast<const pi_cpp::QwenVlaOfflineRunner&>(&InputShapesToDict))
+      .def("run_once", [](pi_cpp::QwenVlaOfflineRunner& runner, const py::dict& tensors, int steps) {
+        pi_cpp::QwenVlaOfflineRequest request;
+        request.input_ids = HostTensorFromArray("input_ids", DictArray(tensors, "input_ids"));
+        request.attention_mask = HostTensorFromArray("attention_mask", DictArray(tensors, "attention_mask"));
+        request.position_ids = HostTensorFromArray("position_ids", DictArray(tensors, "position_ids"));
+        request.visual_select = HostTensorFromArray("visual_select", DictArray(tensors, "visual_select"));
+        request.pixel_values = HostTensorFromArray("pixel_values", DictArray(tensors, "pixel_values"));
+        request.actions = HostTensorFromArray("actions", DictArray(tensors, "actions"));
+        request.steps = steps;
+        pi_cpp::QwenVlaRunResult result;
+        ThrowIfError(runner.RunOnce(request, &result));
+        return result;
+      });
+
   py::class_<pi_cpp::SmolVlaRunResult>(m, "SmolVlaResult")
       .def_readonly("load_ms", &pi_cpp::SmolVlaRunResult::load_ms)
       .def_readonly("infer_ms", &pi_cpp::SmolVlaRunResult::infer_ms)
@@ -242,26 +295,15 @@ PYBIND11_MODULE(_native, m) {
         ThrowIfError(runner.Load());
       })
       .def_property_readonly("load_ms", &pi_cpp::SmolVlaOfflineRunner::load_ms)
+      .def("input_shapes",
+           py::overload_cast<const pi_cpp::SmolVlaOfflineRunner&>(&InputShapesToDict))
       .def("run_once", [](pi_cpp::SmolVlaOfflineRunner& runner, const py::dict& tensors,
                           const py::array_t<float, py::array::c_style | py::array::forcecast>& action_mean,
-                          const py::array_t<float, py::array::c_style | py::array::forcecast>& action_std, int steps,
+                          const py::array_t<float, py::array::c_style | py::array::forcecast>& action_std,
                           int action_dim) {
         pi_cpp::SmolVlaRunResult result;
-        ThrowIfError(runner.RunOnce(SmolVlaRequestFromPy(tensors, action_mean, action_std, steps, action_dim), &result));
+        ThrowIfError(runner.RunOnce(SmolVlaRequestFromPy(tensors, action_mean, action_std, action_dim), &result));
         return result;
       });
 
-  m.def(
-      "run_smolvla_once",
-      [](const std::filesystem::path& engine_dir, const py::dict& tensors,
-         const py::array_t<float, py::array::c_style | py::array::forcecast>& action_mean,
-         const py::array_t<float, py::array::c_style | py::array::forcecast>& action_std, int steps,
-         int action_dim) {
-        pi_cpp::SmolVlaRunResult result;
-        ThrowIfError(pi_cpp::RunSmolVlaOnce(
-            engine_dir, SmolVlaRequestFromPy(tensors, action_mean, action_std, steps, action_dim), &result));
-        return result;
-      },
-      py::arg("engine_dir") = std::filesystem::path("assets/smolvla_base/engines"), py::arg("tensors"),
-      py::arg("action_mean"), py::arg("action_std"), py::arg("steps") = 10, py::arg("action_dim") = 6);
 }
