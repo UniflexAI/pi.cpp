@@ -718,6 +718,7 @@ class Pi05ModelSpec:
     state_dim: int
     token_length: int
     action_horizon: int
+    action_steps: int
     action_dim: int
     action_latent_dim: int
 
@@ -762,13 +763,16 @@ class Pi05RunnerWrapper:
 
         suffix_io = json.loads((self.model_dir / PI05_SUFFIX_IO_PATH).read_text())
         x_t_shape = suffix_io["inputs"]["x_t"]["shape"]
+        action_horizon = int(x_t_shape[1])
+        action_steps = min(int(metadata.get("n_action_steps", action_horizon)), action_horizon)
 
         return Pi05ModelSpec(
             num_cameras=int(metadata["num_cameras"]),
             image_size=(image_size[0], image_size[1]),
             state_dim=len(self._norm_stats[PI05_STATE_STATS_KEY]["q01"]),
             token_length=int(metadata["max_token_len"]),
-            action_horizon=int(x_t_shape[1]),
+            action_horizon=action_horizon,
+            action_steps=action_steps,
             action_dim=len(self._norm_stats[PI05_ACTION_STATS_KEY]["q01"]),
             action_latent_dim=int(x_t_shape[2]),
         )
@@ -812,10 +816,18 @@ class Pi05RunnerWrapper:
         mask[:, :real_image_count] = True
         return mask
 
-    def _prepare_tokenized_prompt(self, prompt: str) -> tuple[np.ndarray, np.ndarray]:
-        cleaned_prompt = prompt.strip()
-        cleaned_text = cleaned_prompt.replace("_", " ").replace("\n", " ")
-        full_prompt = f"{cleaned_text}\n"
+    def _normalize_state(self, state: Any) -> np.ndarray:
+        stats = self._norm_stats[PI05_STATE_STATS_KEY]
+        mean = np.asarray(stats["mean"], dtype=np.float32)
+        std = np.asarray(stats["std"], dtype=np.float32)
+        values = np.asarray(state, dtype=np.float32).reshape(-1)
+        return (values[: mean.shape[0]] - mean) / (std + 1e-8)
+
+    def _prepare_tokenized_prompt(self, prompt: str, state: Any) -> tuple[np.ndarray, np.ndarray]:
+        cleaned_text = prompt.strip().replace("_", " ").replace("\n", " ")
+        discretized_state = np.digitize(self._normalize_state(state), bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
+        state_text = " ".join(map(str, discretized_state.astype(np.int64).tolist()))
+        full_prompt = f"Task: {cleaned_text}, State: {state_text};\nAction: "
 
         tokens = list(self._load_tokenizer().EncodeAsIds(full_prompt))
         tokens = [self._load_tokenizer().bos_id(), *tokens]
@@ -855,7 +867,7 @@ class Pi05RunnerWrapper:
         preprocess_start = perf_counter()
         images_array = self._prepare_images(images)
         image_mask = self._prepare_image_mask(len(images))
-        tokenized_prompt, tokenized_prompt_mask = self._prepare_tokenized_prompt(prompt)
+        tokenized_prompt, tokenized_prompt_mask = self._prepare_tokenized_prompt(prompt, state)
 
         x_t_seed = int(hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16], 16)
         rng = np.random.default_rng(x_t_seed)
@@ -880,6 +892,8 @@ class Pi05RunnerWrapper:
             "model_dir": str(self.model_dir),
             "engine_dir": str(self.engine_dir),
             "num_cameras": self.spec.num_cameras,
+            "action_horizon": self.spec.action_horizon,
+            "action_steps": self.spec.action_steps,
             "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
             "preprocess_ms": preprocess_ms,
             "postprocess_ms": postprocess_ms,

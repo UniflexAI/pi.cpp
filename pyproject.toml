@@ -32,10 +32,6 @@ libero = [
 
 [project.scripts]
 picpp = "pi_cpp.cli:main"
-pi_offline_run = "pi_cpp.offline.pi05_offline_run:main"
-pi05-offline-run = "pi_cpp.offline.pi05_offline_run:main"
-fastwam_offline_run = "pi_cpp.offline.fastwam_offline_run:main"
-pi-fastwam-offline-run = "pi_cpp.offline.fastwam_offline_run:main"
 
 [tool.scikit-build]
 cmake.version = ">=3.22"

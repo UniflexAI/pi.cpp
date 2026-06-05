@@ -315,9 +315,7 @@ python -m semanticvla.export.qwenvla_onnx \
   --checkpoint /path/to/SemanticVLA-LIBERO/checkpoint \
   --base-vlm /path/to/Qwen3-VL-4B-Instruct \
   --libero-bddl-root /path/to/LIBERO/libero/libero/bddl_files \
-  --output-dir /path/to/pi.cpp/assets/qwenvla_libero \
-  --dtype float16 \
-  --export-backbone
+  --output-dir /path/to/pi.cpp/assets/qwenvla_libero
 ```
 
 Expected ONNX files and runtime metadata:
@@ -384,8 +382,6 @@ uv run picpp client --host <server-ip> --port 8000
 
 ```bash
 uv run python -m lerobot.policies.smolvla.export_onnx \
-  --model lerobot/smolvla_libero \
-  --dataset lerobot/libero \
   --output-dir /path/to/pi.cpp/assets/smolvla_libero
 ```
 
@@ -414,12 +410,6 @@ ONNX assets; `prefix_lm` and `suffix_loop` are kept FP32 because FP16 did not
 preserve the PyTorch action contract.
 
 ## Development
-
-Open this repo in the devcontainer, then run:
-
-```bash
-make pi05_offline_run
-```
 
 The current runtime is TensorRT-specific. Configure and build on a system with
 CUDA and TensorRT available; the repo does not build a non-TensorRT stub

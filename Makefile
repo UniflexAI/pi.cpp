@@ -42,18 +42,10 @@ SMOLVLA_PREFIX_EMBED_ENGINE ?= $(SMOLVLA_ENGINE_DIR)/prefix_embed.engine
 SMOLVLA_PREFIX_LM_ENGINE ?= $(SMOLVLA_ENGINE_DIR)/prefix_lm.engine
 SMOLVLA_SUFFIX_LOOP_ENGINE ?= $(SMOLVLA_ENGINE_DIR)/suffix_loop.engine
 
-.PHONY: all configure py_sync pi05_offline_run engines_pi05 engines_fastwam engines_qwenvla engines_smolvla test clean help
-
-all: test
+.PHONY: configure engines_pi05 engines_fastwam engines_qwenvla engines_smolvla clean help
 
 configure:
 	cmake -S . -B $(BUILD_DIR) -GNinja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
-
-py_sync:
-	uv sync
-
-pi05_offline_run: py_sync
-	uv run pi_offline_run
 
 engines_pi05: $(PREFIX_EMBED_ENGINE) $(PREFIX_LM_ENGINE) $(SUFFIX_STEP_ENGINE)
 
@@ -99,21 +91,15 @@ $(SMOLVLA_PREFIX_LM_ENGINE): | $(SMOLVLA_ENGINE_DIR)
 $(SMOLVLA_SUFFIX_LOOP_ENGINE): | $(SMOLVLA_ENGINE_DIR)
 	trtexec --onnx=$(SMOLVLA_SUFFIX_LOOP_ONNX) --saveEngine=$@ --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference
 
-test: configure
-	cmake --build $(BUILD_DIR)
-	ctest --test-dir $(BUILD_DIR) --output-on-failure
-
 clean:
 	rm -rf $(BUILD_DIR)
 
 help:
 	@echo "Targets:"
-	@echo "  make pi05_offline_run  Build Python binding and run the PI0.5 wrapper smoke runner"
 	@echo "  make engines_pi05     Convert PI0.5 ONNX files into TensorRT engines"
 	@echo "  make engines_fastwam  Convert FastWAM ONNX files into TensorRT engines"
 	@echo "  make engines_qwenvla  Convert QwenVLA ONNX files into TensorRT engines"
 	@echo "  make engines_smolvla  Convert SmolVLA ONNX files into TensorRT engines"
-	@echo "  make test         Build and run tests"
 	@echo "  make clean        Remove build directory"
 	@echo ""
 	@echo "Config variables:"

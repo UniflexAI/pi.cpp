@@ -17,6 +17,14 @@ IMAGE_PREFIX = "observation.images."
 STATE_KEY = "observation.state"
 TASK_INDEX_KEY = "task_index"
 ACTION_KEY = "action"
+PI05_LIBERO_IMAGE_KEYS = (
+    "observation.images.image",
+    "observation.images.wrist_image",
+)
+PI05_LIBERO_IMAGE2_KEYS = (
+    "observation.images.image",
+    "observation.images.image2",
+)
 FASTWAM_LIBERO_IMAGE_KEYS = (
     "observation.images.image",
     "observation.images.wrist_image",
@@ -92,8 +100,12 @@ def _normalized_task_text(text: str) -> str:
 def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
     lerobot_dataset = _load_dataset(dataset)
     runner = picpp.build_pi05_runner(model_dir=model_dir)
-    image_keys = [key for key in lerobot_dataset.features if key.startswith(IMAGE_PREFIX)]
-    action_horizon = int(runner.metadata["input_shapes"]["x_t"][1])
+    image_keys = (
+        PI05_LIBERO_IMAGE_KEYS
+        if PI05_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
+        else PI05_LIBERO_IMAGE2_KEYS
+    )
+    action_steps = runner.spec.action_steps
     episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
     totals = {"mse": 0.0, "l1": 0.0}
     samples = 0
@@ -102,19 +114,19 @@ def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
         track(list(zip(episode_starts, episode_ends, strict=True)), description="eval episodes")
     ):
         first_frame = int(episode_start)
-        last_frame = int(episode_end) - action_horizon
+        last_frame = int(episode_end) - action_steps
         if last_frame < first_frame:
             continue
 
         for index in range(first_frame, last_frame + 1):
             chunk_items = [
-                lerobot_dataset.hf_dataset[index + offset] for offset in range(action_horizon)
+                lerobot_dataset.hf_dataset[index + offset] for offset in range(action_steps)
             ]
             item = lerobot_dataset[index]
             images = [item[key] for key in image_keys]
             state = np.ascontiguousarray(np.asarray(item[STATE_KEY]), dtype=np.float32)
             prompt = _task_text(lerobot_dataset, item)
-            deploy_action = runner.run_once(images=images, prompt=prompt, state=state)
+            deploy_action = runner.run_once(images=images, prompt=prompt, state=state)[:action_steps]
             gt_action = [
                 np.asarray(item[ACTION_KEY], dtype=np.float32).reshape(-1)
                 for item in chunk_items[: deploy_action.shape[0]]
@@ -129,6 +141,8 @@ def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
         data={
             "model": "pi05",
             "dataset": lerobot_dataset.repo_id,
+            "action_horizon": runner.spec.action_horizon,
+            "action_steps": action_steps,
             "samples": samples,
             "mse": totals["mse"] / samples,
             "l1": totals["l1"] / samples,

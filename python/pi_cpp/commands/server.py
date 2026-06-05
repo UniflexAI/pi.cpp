@@ -6,10 +6,7 @@ from pathlib import Path
 from typing import Literal
 from policy_websocket import WebsocketPolicyServer
 import policy_websocket.websocket_server as websocket_server_module
-from pi_cpp.server.fastwam_policy import FastWamPolicy
-from pi_cpp.server.pi05_policy import Pi05Policy
-from pi_cpp.server.qwenvla_policy import QwenVlaPolicy
-from pi_cpp.server.smolvla_policy import SmolVlaPolicy
+from pi_cpp.server.policy import FastWamPolicy, Pi05Policy, QwenVlaPolicy, SmolVlaPolicy
 
 Model = Literal["pi05", "fastwam", "qwenvla", "smolvla"]
 websocket_server_module._server.serve = partial(
@@ -31,19 +28,23 @@ def run_server(*, model: Model, model_dir: Path, host: str, port: int) -> int:
     else:
         raise ValueError(f"unsupported server model: {model}")
 
+    metadata = {
+        "model": model,
+        "model_dir": str(model_dir),
+        "image_size": list(policy.image_size),
+        "num_cameras": policy.num_cameras,
+        "state_dim": policy.state_dim,
+        "action_horizon": policy.action_horizon,
+        "action_dim": policy.action_dim,
+    }
+    if model == "pi05":
+        metadata["action_steps"] = policy.action_steps
+
     server = WebsocketPolicyServer(
         policy=policy,
         host=host,
         port=port,
-        metadata={
-            "model": model,
-            "model_dir": str(model_dir),
-            "image_size": list(policy.image_size),
-            "num_cameras": policy.num_cameras,
-            "state_dim": policy.state_dim,
-            "action_horizon": policy.action_horizon,
-            "action_dim": policy.action_dim,
-        },
+        metadata=metadata,
     )
     server.serve_forever()
     return 0

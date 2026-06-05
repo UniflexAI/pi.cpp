@@ -19,9 +19,12 @@ __pycache__/
 # Keep model checkpoints and generated model packages out of the build context.
 assets/pi05/
 assets/pi05_*/
-assets/pi05_libero/
 assets/fastwam_libero/
 assets/fastwam_libero_*/
+assets/qwenvla_libero/
+assets/qwenvla_libero_*/
+assets/smolvla_libero/
+assets/smolvla_libero_*/
 checkpoints/
 
 # Generated engines are GPU/TensorRT specific and rebuilt on first run.
