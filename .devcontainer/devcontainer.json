@@ -1,16 +1,19 @@
 {
   "name": "pi.cpp",
   "build": {
-    "dockerfile": "Dockerfile",
+    "dockerfile": "../Dockerfile",
     "context": "..",
     "args": {}
   },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/pi.cpp,type=bind",
+  "workspaceFolder": "/workspaces/pi.cpp",
+
   "runArgs": [
     "--device",
     "nvidia.com/gpu=all",
     "--ipc=host",
     "-v",
-    "${localWorkspaceFolder}:/workspaces/pi.cpp"
+    "${localEnv:HOME}/.local/share:/root/.local/share"
   ],
   "customizations": {
     "vscode": {
@@ -20,6 +23,5 @@
         "llvm-vs-code-extensions.vscode-clangd"
       ]
     }
-  },
-  "postCreateCommand": "make py_sync && make test BUILD_TYPE=Debug"
+  }
 }

@@ -47,13 +47,10 @@ RUN arch="${ARCH:-${TARGETARCH:-$(dpkg --print-architecture)}}"; \
           libnvinfer-vc-plugin-dev=10.13.0.35-1+cuda12.9 \
           libnvinfer-dispatch-dev=10.13.0.35-1+cuda12.9 \
           libnvonnxparsers-dev=10.13.0.35-1+cuda12.9 \
-          libnvinfer-samples=10.13.0.35-1+cuda12.9 \
-          libnvinfer-win-builder-resource10=10.13.0.35-1+cuda12.9 \
           python3-libnvinfer=10.13.0.35-1+cuda12.9 \
           python3-libnvinfer-dispatch=10.13.0.35-1+cuda12.9 \
           python3-libnvinfer-lean=10.13.0.35-1+cuda12.9 \
           python3-libnvinfer-dev=10.13.0.35-1+cuda12.9 \
-          libnvinfer-headers-python-plugin-dev=10.13.0.35-1+cuda12.9 \
       && rm -rf /var/lib/apt/lists/*; \
     elif [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]; then \
       apt-get update && apt-get install -y --no-install-recommends \
@@ -66,6 +63,7 @@ RUN arch="${ARCH:-${TARGETARCH:-$(dpkg --print-architecture)}}"; \
 RUN python3 -m pip install --no-cache-dir --retries 10 --timeout 120 uv
 
 ENV PI_CPP_HOME=/workspaces/pi.cpp
+ENV TERM=xterm-256color
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 ENV PATH="/opt/venv/bin:${PATH}:/usr/src/tensorrt/bin"
 ENV PYTHONPATH="${PYTHONPATH}:/opt/libero"
@@ -89,4 +87,4 @@ RUN mkdir -p /root/.libero /opt/libero/libero/datasets \
 EXPOSE 8000
 
 ENTRYPOINT ["scripts/docker-entrypoint.sh"]
-CMD ["picpp", "latency", "--model", "fastwam", "--model-dir", "assets/fastwam_libero", "--prompt", "put the bowl on the plate"]
+CMD ["picpp-tui"]

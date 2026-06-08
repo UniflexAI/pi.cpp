@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -54,15 +55,46 @@ SMOLVLA_LIBERO_IMAGE2_KEYS = (
 console = Console()
 
 
-def _load_dataset(dataset: str):
+LIBERO_V21_DATASETS = (
+    ("aopolin-lv/libero_spatial_no_noops_lerobot_v21", "v2.1"),
+    ("aopolin-lv/libero_object_no_noops_lerobot_v21", "v2.1"),
+    ("aopolin-lv/libero_goal_no_noops_lerobot_v21", "v2.1"),
+    ("aopolin-lv/libero_10_no_noops_lerobot_v21", "v2.1"),
+)
+
+
+def _load_dataset(repo_id: str, revision: str):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     return LeRobotDataset(
-        dataset,
-        root=default_dataset_root(dataset),
+        repo_id,
+        root=default_dataset_root(repo_id),
+        revision=revision,
         download_videos=True,
         video_backend="pyav",
     )
+
+
+def _load_eval_datasets(dataset: str):
+    specs = LIBERO_V21_DATASETS if dataset == "lerobot/libero" else ((dataset, "main"),)
+    datasets = []
+    for repo_id, revision in specs:
+        lerobot_dataset = _load_dataset(repo_id, revision)
+        episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
+        datasets.append((lerobot_dataset, episode_starts, episode_ends))
+    return datasets
+
+
+def _eval_episodes(eval_datasets):
+    episode_index = 0
+    for lerobot_dataset, episode_starts, episode_ends in eval_datasets:
+        for episode_start, episode_end in track(
+            zip(episode_starts, episode_ends, strict=True),
+            total=len(episode_starts),
+            description=f"eval {lerobot_dataset.repo_id}",
+        ):
+            yield episode_index, lerobot_dataset, int(episode_start), int(episode_end)
+            episode_index += 1
 
 
 def _episode_ranges(lerobot_dataset) -> tuple[list[int], list[int]]:
@@ -97,25 +129,94 @@ def _normalized_task_text(text: str) -> str:
     return " ".join(text.strip().lower().split())
 
 
-def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
-    lerobot_dataset = _load_dataset(dataset)
-    runner = picpp.build_pi05_runner(model_dir=model_dir)
-    image_keys = (
-        PI05_LIBERO_IMAGE_KEYS
-        if PI05_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
-        else PI05_LIBERO_IMAGE2_KEYS
+def _print_eval_progress(
+    *,
+    enabled: bool,
+    model: str,
+    dataset: str,
+    episode_index: int,
+    episodes: int,
+    episode_samples: int,
+    samples: int,
+    totals: dict[str, float],
+) -> None:
+    if not enabled:
+        return
+    console.print_json(
+        data={
+            "event": "eval_episode_result",
+            "model": model,
+            "dataset": dataset,
+            "episode_index": episode_index,
+            "episodes": episodes,
+            "episodes_done": episode_index + 1,
+            "episode_samples": episode_samples,
+            "samples": samples,
+            "mse": totals["mse"] / samples if samples else 0.0,
+            "l1": totals["l1"] / samples if samples else 0.0,
+        }
     )
+
+
+def _print_eval_start(
+    *,
+    enabled: bool,
+    model: str,
+    dataset: str,
+    episodes: int,
+    action_horizon: int,
+    action_steps: int | None = None,
+) -> None:
+    if not enabled:
+        return
+    data: dict[str, object] = {
+        "event": "eval_start",
+        "model": model,
+        "dataset": dataset,
+        "episodes": episodes,
+        "action_horizon": action_horizon,
+    }
+    if action_steps is not None:
+        data["action_steps"] = action_steps
+    console.print_json(data=data)
+
+
+def _run_pi05_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
+    eval_datasets = _load_eval_datasets(dataset)
+    runner = picpp.build_pi05_runner(model_dir=model_dir)
+    action_horizon = runner.spec.action_horizon
     action_steps = runner.spec.action_steps
-    episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
+    episodes = sum(len(episode_starts) for _, episode_starts, _ in eval_datasets)
     totals = {"mse": 0.0, "l1": 0.0}
     samples = 0
+    _print_eval_start(
+        enabled=progress,
+        model="pi05",
+        dataset=dataset,
+        episodes=episodes,
+        action_horizon=action_horizon,
+        action_steps=action_steps,
+    )
 
-    for episode_index, (episode_start, episode_end) in enumerate(
-        track(list(zip(episode_starts, episode_ends, strict=True)), description="eval episodes")
-    ):
-        first_frame = int(episode_start)
-        last_frame = int(episode_end) - action_steps
+    for episode_index, lerobot_dataset, first_frame, episode_end in _eval_episodes(eval_datasets):
+        image_keys = (
+            PI05_LIBERO_IMAGE_KEYS
+            if PI05_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
+            else PI05_LIBERO_IMAGE2_KEYS
+        )
+        last_frame = episode_end - action_steps
+        episode_samples = 0
         if last_frame < first_frame:
+            _print_eval_progress(
+                enabled=progress,
+                model="pi05",
+                dataset=lerobot_dataset.repo_id,
+                episode_index=episode_index,
+                episodes=episodes,
+                episode_samples=episode_samples,
+                samples=samples,
+                totals=totals,
+            )
             continue
 
         for index in range(first_frame, last_frame + 1):
@@ -136,12 +237,24 @@ def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
             totals["mse"] += float(metrics["mse"])
             totals["l1"] += float(metrics["mae"])
             samples += 1
+            episode_samples += 1
+
+        _print_eval_progress(
+            enabled=progress,
+            model="pi05",
+            dataset=lerobot_dataset.repo_id,
+            episode_index=episode_index,
+            episodes=episodes,
+            episode_samples=episode_samples,
+            samples=samples,
+            totals=totals,
+        )
 
     console.print_json(
         data={
             "model": "pi05",
-            "dataset": lerobot_dataset.repo_id,
-            "action_horizon": runner.spec.action_horizon,
+            "dataset": dataset,
+            "action_horizon": action_horizon,
             "action_steps": action_steps,
             "samples": samples,
             "mse": totals["mse"] / samples,
@@ -151,23 +264,36 @@ def _run_pi05_eval(*, dataset: str, model_dir: Path | None) -> int:
     return 0
 
 
-def _run_fastwam_eval(*, dataset: str, model_dir: Path | None) -> int:
-    lerobot_dataset = _load_dataset(dataset)
+def _run_fastwam_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
+    eval_datasets = _load_eval_datasets(dataset)
     runner = picpp.build_fastwam_runner(model_dir=model_dir)
-    image_keys = FASTWAM_LIBERO_IMAGE_KEYS if runner.num_cameras == 2 else FASTWAM_ROBOTWIN_IMAGE_KEYS
     action_horizon = runner.action_horizon
-    episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
+    episodes = sum(len(episode_starts) for _, episode_starts, _ in eval_datasets)
     totals = {"mse": 0.0, "l1": 0.0}
     samples = 0
+    _print_eval_start(
+        enabled=progress,
+        model="fastwam",
+        dataset=dataset,
+        episodes=episodes,
+        action_horizon=action_horizon,
+    )
 
-    for episode_start, episode_end in track(
-        zip(episode_starts, episode_ends, strict=True),
-        total=len(episode_starts),
-        description="eval episodes",
-    ):
-        first_frame = int(episode_start)
-        last_frame = int(episode_end) - action_horizon
+    for episode_index, lerobot_dataset, first_frame, episode_end in _eval_episodes(eval_datasets):
+        image_keys = FASTWAM_LIBERO_IMAGE_KEYS if runner.num_cameras == 2 else FASTWAM_ROBOTWIN_IMAGE_KEYS
+        last_frame = episode_end - action_horizon
+        episode_samples = 0
         if last_frame < first_frame:
+            _print_eval_progress(
+                enabled=progress,
+                model="fastwam",
+                dataset=lerobot_dataset.repo_id,
+                episode_index=episode_index,
+                episodes=episodes,
+                episode_samples=episode_samples,
+                samples=samples,
+                totals=totals,
+            )
             continue
 
         for index in range(first_frame, last_frame + 1):
@@ -186,11 +312,23 @@ def _run_fastwam_eval(*, dataset: str, model_dir: Path | None) -> int:
             totals["mse"] += float(metrics["mse"])
             totals["l1"] += float(metrics["mae"])
             samples += 1
+            episode_samples += 1
+
+        _print_eval_progress(
+            enabled=progress,
+            model="fastwam",
+            dataset=lerobot_dataset.repo_id,
+            episode_index=episode_index,
+            episodes=episodes,
+            episode_samples=episode_samples,
+            samples=samples,
+            totals=totals,
+        )
 
     console.print_json(
         data={
             "model": "fastwam",
-            "dataset": lerobot_dataset.repo_id,
+            "dataset": dataset,
             "samples": samples,
             "mse": totals["mse"] / samples,
             "l1": totals["l1"] / samples,
@@ -199,33 +337,46 @@ def _run_fastwam_eval(*, dataset: str, model_dir: Path | None) -> int:
     return 0
 
 
-def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None) -> int:
-    lerobot_dataset = _load_dataset(dataset)
+def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
+    eval_datasets = _load_eval_datasets(dataset)
     runner = picpp.build_qwenvla_runner(model_dir=model_dir)
-    image_keys = (
-        QWENVLA_LIBERO_IMAGE_KEYS
-        if QWENVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
-        else QWENVLA_LIBERO_IMAGE2_KEYS
-    )
     prompt_by_task = {
         _normalized_task_text(str(row["task"])): str(row["task"])
         for row in runner.prompt_cache_index
     }
-    action_min = np.asarray(lerobot_dataset.meta.stats[ACTION_KEY]["min"], dtype=np.float32).reshape(-1)
+    action_min = np.asarray(eval_datasets[0][0].meta.stats[ACTION_KEY]["min"], dtype=np.float32).reshape(-1)
     gt_gripper_is_signed = bool(action_min[-1] < 0.0)
     action_horizon = runner.action_horizon
-    episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
+    episodes = sum(len(episode_starts) for _, episode_starts, _ in eval_datasets)
     totals = {"mse": 0.0, "l1": 0.0}
     samples = 0
+    _print_eval_start(
+        enabled=progress,
+        model="qwenvla",
+        dataset=dataset,
+        episodes=episodes,
+        action_horizon=action_horizon,
+    )
 
-    for episode_start, episode_end in track(
-        zip(episode_starts, episode_ends, strict=True),
-        total=len(episode_starts),
-        description="eval episodes",
-    ):
-        first_frame = int(episode_start)
-        last_frame = int(episode_end) - action_horizon
+    for episode_index, lerobot_dataset, first_frame, episode_end in _eval_episodes(eval_datasets):
+        image_keys = (
+            QWENVLA_LIBERO_IMAGE_KEYS
+            if QWENVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
+            else QWENVLA_LIBERO_IMAGE2_KEYS
+        )
+        last_frame = episode_end - action_horizon
+        episode_samples = 0
         if last_frame < first_frame:
+            _print_eval_progress(
+                enabled=progress,
+                model="qwenvla",
+                dataset=lerobot_dataset.repo_id,
+                episode_index=episode_index,
+                episodes=episodes,
+                episode_samples=episode_samples,
+                samples=samples,
+                totals=totals,
+            )
             continue
 
         for index in range(first_frame, last_frame + 1):
@@ -247,11 +398,23 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None) -> int:
             totals["mse"] += float(metrics["mse"])
             totals["l1"] += float(metrics["mae"])
             samples += 1
+            episode_samples += 1
+
+        _print_eval_progress(
+            enabled=progress,
+            model="qwenvla",
+            dataset=lerobot_dataset.repo_id,
+            episode_index=episode_index,
+            episodes=episodes,
+            episode_samples=episode_samples,
+            samples=samples,
+            totals=totals,
+        )
 
     console.print_json(
         data={
             "model": "qwenvla",
-            "dataset": lerobot_dataset.repo_id,
+            "dataset": dataset,
             "samples": samples,
             "mse": totals["mse"] / samples,
             "l1": totals["l1"] / samples,
@@ -260,31 +423,44 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None) -> int:
     return 0
 
 
-def _run_smolvla_eval(*, dataset: str, model_dir: Path | None) -> int:
-    lerobot_dataset = _load_dataset(dataset)
+def _run_smolvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
+    eval_datasets = _load_eval_datasets(dataset)
     runner = picpp.build_smolvla_runner(model_dir=model_dir)
-    image_keys = (
-        SMOLVLA_LIBERO_IMAGE_KEYS
-        if SMOLVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
-        else SMOLVLA_LIBERO_IMAGE2_KEYS
-    )
     prompt_by_task = {
         _normalized_task_text(str(row["task"])): str(row["task"])
         for row in runner.prompt_cache_index
     }
     action_horizon = runner.action_horizon
-    episode_starts, episode_ends = _episode_ranges(lerobot_dataset)
+    episodes = sum(len(episode_starts) for _, episode_starts, _ in eval_datasets)
     totals = {"mse": 0.0, "l1": 0.0}
     samples = 0
+    _print_eval_start(
+        enabled=progress,
+        model="smolvla",
+        dataset=dataset,
+        episodes=episodes,
+        action_horizon=action_horizon,
+    )
 
-    for episode_start, episode_end in track(
-        zip(episode_starts, episode_ends, strict=True),
-        total=len(episode_starts),
-        description="eval episodes",
-    ):
-        first_frame = int(episode_start)
-        last_frame = int(episode_end) - action_horizon
+    for episode_index, lerobot_dataset, first_frame, episode_end in _eval_episodes(eval_datasets):
+        image_keys = (
+            SMOLVLA_LIBERO_IMAGE_KEYS
+            if SMOLVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
+            else SMOLVLA_LIBERO_IMAGE2_KEYS
+        )
+        last_frame = episode_end - action_horizon
+        episode_samples = 0
         if last_frame < first_frame:
+            _print_eval_progress(
+                enabled=progress,
+                model="smolvla",
+                dataset=lerobot_dataset.repo_id,
+                episode_index=episode_index,
+                episodes=episodes,
+                episode_samples=episode_samples,
+                samples=samples,
+                totals=totals,
+            )
             continue
 
         for index in range(first_frame, last_frame + 1):
@@ -304,11 +480,23 @@ def _run_smolvla_eval(*, dataset: str, model_dir: Path | None) -> int:
             totals["mse"] += float(metrics["mse"])
             totals["l1"] += float(metrics["mae"])
             samples += 1
+            episode_samples += 1
+
+        _print_eval_progress(
+            enabled=progress,
+            model="smolvla",
+            dataset=lerobot_dataset.repo_id,
+            episode_index=episode_index,
+            episodes=episodes,
+            episode_samples=episode_samples,
+            samples=samples,
+            totals=totals,
+        )
 
     console.print_json(
         data={
             "model": "smolvla",
-            "dataset": lerobot_dataset.repo_id,
+            "dataset": dataset,
             "samples": samples,
             "mse": totals["mse"] / samples,
             "l1": totals["l1"] / samples,
@@ -318,12 +506,13 @@ def _run_smolvla_eval(*, dataset: str, model_dir: Path | None) -> int:
 
 
 def run_eval(*, model: str, dataset: str, model_dir: Path | None) -> int:
+    progress = os.environ.get("PICPP_EVAL_PROGRESS") == "1"
     if model == "pi05":
-        return _run_pi05_eval(dataset=dataset, model_dir=model_dir)
+        return _run_pi05_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "fastwam":
-        return _run_fastwam_eval(dataset=dataset, model_dir=model_dir)
+        return _run_fastwam_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "qwenvla":
-        return _run_qwenvla_eval(dataset=dataset, model_dir=model_dir)
+        return _run_qwenvla_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "smolvla":
-        return _run_smolvla_eval(dataset=dataset, model_dir=model_dir)
+        return _run_smolvla_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     raise ValueError(f"unsupported eval model: {model}")
