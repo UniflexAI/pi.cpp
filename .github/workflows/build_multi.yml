@@ -17,6 +17,17 @@ jobs:
         with:
           lfs: true
 
+      - name: Free disk space
+        run: |
+          df -h
+          docker system prune -af --volumes || true
+          docker buildx prune -af || true
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          df -h
+
       - run: git lfs checkout
 
       - run: echo "SHORT_SHA=${GITHUB_SHA::8}" >> $GITHUB_ENV
