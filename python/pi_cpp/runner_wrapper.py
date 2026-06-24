@@ -14,9 +14,12 @@ from PIL import Image
 import sentencepiece
 
 DEFAULT_FASTWAM_MODEL_DIR = Path("assets/fastwam_libero")
-DEFAULT_PI05_MODEL_DIR = Path("assets/pi05")
+DEFAULT_DIT4DIT_MODEL_DIR = Path("assets/dit4dit_libero")
+DEFAULT_PI05_MODEL_DIR = Path("assets/pi05_libero")
 DEFAULT_QWENVLA_MODEL_DIR = Path("assets/qwenvla_libero")
 DEFAULT_SMOLVLA_MODEL_DIR = Path("assets/smolvla_libero")
+DEFAULT_GROOT_MODEL_DIR = Path("assets/groot_n1d6_libero")
+DEFAULT_STARVLA_MODEL_DIR = Path("assets/starvla_libero")
 FASTWAM_ENGINE_DIR = "engines"
 FASTWAM_MANIFEST_PATH = "export_manifest.json"
 FASTWAM_DATASET_STATS = "dataset_stats.json"
@@ -27,6 +30,13 @@ FASTWAM_DEFAULT_PROMPT = (
     "A video recorded from a robot's point of view executing the following instruction: {task}"
 )
 FASTWAM_SEED = 1234
+DIT4DIT_ENGINE_DIR = "engines"
+DIT4DIT_MANIFEST_PATH = "export_manifest.json"
+DIT4DIT_DATASET_STATS_PATH = "dataset_statistics.json"
+DIT4DIT_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
+DIT4DIT_INITIAL_ACTIONS_PATH = "initial_actions.npz"
+DIT4DIT_CONSTANTS_PATH = "cosmos_constants.npz"
+DIT4DIT_ACTION_STATS_KEY = "franka"
 PI05_ENGINE_DIR = "engines"
 PI05_TOKENIZER_PATH = "tokenizer.model"
 PI05_NORM_STATS_PATH = "norm_stats.json"
@@ -47,6 +57,419 @@ SMOLVLA_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
 SMOLVLA_STATE_STATS_KEY = "observation.state"
 SMOLVLA_ACTION_STATS_KEY = "action"
 SMOLVLA_SEED = 1234
+GROOT_ENGINE_DIR = "engines"
+GROOT_MANIFEST_PATH = "export_manifest.json"
+GROOT_BACKBONE_INPUTS_PATH = "io/backbone_inputs.npz"
+GROOT_ACTION_LOOP_INPUTS_PATH = "io/action_loop_inputs.npz"
+GROOT_DATASET_STATS_PATH = "dataset_statistics.json"
+GROOT_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
+STARVLA_ENGINE_DIR = "engines"
+STARVLA_MANIFEST_PATH = "export_manifest.json"
+STARVLA_DATASET_STATS_PATH = "dataset_statistics.json"
+STARVLA_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
+STARVLA_ACTION_STATS_KEY = "franka"
+
+
+@dataclass(frozen=True)
+class GrootModelSpec:
+    num_cameras: int
+    image_size: tuple[int, int]
+    state_dim: int
+    max_state_dim: int
+    token_length: int
+    action_horizon: int
+    action_dim: int
+    action_latent_horizon: int
+    action_latent_dim: int
+
+
+@dataclass
+class GrootRunnerWrapper:
+    model_dir: Path = DEFAULT_GROOT_MODEL_DIR
+
+    def __post_init__(self) -> None:
+        self.model_dir = Path(self.model_dir)
+        self.engine_dir = self.model_dir / GROOT_ENGINE_DIR
+        self.manifest = json.loads((self.model_dir / GROOT_MANIFEST_PATH).read_text())
+        self.prompt_cache_index = json.loads((self.model_dir / GROOT_PROMPT_CACHE_INDEX_PATH).read_text())
+        self.spec = self._load_spec()
+        self._stats = json.loads((self.model_dir / GROOT_DATASET_STATS_PATH).read_text())
+        with np.load(self.model_dir / GROOT_BACKBONE_INPUTS_PATH) as inputs:
+            self.backbone_inputs = {name: np.ascontiguousarray(inputs[name]) for name in inputs.files}
+        with np.load(self.model_dir / GROOT_ACTION_LOOP_INPUTS_PATH) as inputs:
+            self.action_loop_inputs = {name: np.ascontiguousarray(inputs[name]) for name in inputs.files}
+        self._runner = picpp.GrootOfflineRunner(self.engine_dir)
+        self._runner.load()
+        self._input_shapes = self._runner.input_shapes()
+        self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
+
+    @property
+    def input_shapes(self) -> dict[str, list[int]]:
+        return self._input_shapes
+
+    @property
+    def num_cameras(self) -> int:
+        return self.spec.num_cameras
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        return self.spec.image_size
+
+    @property
+    def state_dim(self) -> int:
+        return self.spec.state_dim
+
+    @property
+    def action_horizon(self) -> int:
+        return self.spec.action_horizon
+
+    @property
+    def action_dim(self) -> int:
+        return self.spec.action_dim
+
+    @property
+    def default_prompt(self) -> str:
+        return str(self.prompt_cache_index[0]["task"])
+
+    def _load_spec(self) -> GrootModelSpec:
+        inputs = self.manifest["inputs"]
+        action = self.manifest["action"]
+        image_size = tuple(int(value) for value in inputs["image_size"])
+        return GrootModelSpec(
+            num_cameras=int(inputs["num_cameras"]),
+            image_size=(image_size[0], image_size[1]),
+            state_dim=int(inputs["state_dim"]),
+            max_state_dim=int(inputs["max_state_dim"]),
+            token_length=int(inputs["token_length"]),
+            action_horizon=int(action["horizon"]),
+            action_dim=int(action["dim"]),
+            action_latent_horizon=int(action["latent_horizon"]),
+            action_latent_dim=int(action["latent_dim"]),
+        )
+
+    def _prompt_cache(self, prompt: str | None) -> dict[str, np.ndarray]:
+        task = self.default_prompt if prompt is None else " ".join(prompt.strip().lower().split())
+        task = task.replace("akita black bowl", "black bowl")
+        task = task.replace("cookies box", "cookie box")
+        task = task.replace("top layer of the wooden cabinet", "top drawer of the wooden cabinet")
+        task = task.replace("middle layer of the drawer", "middle drawer of the cabinet")
+        task = task.replace("top layer of the drawer", "top drawer")
+        task = task.replace("on the top of the drawer", "on top of the cabinet")
+        task = task.replace("cream cheese on the bowl", "cream cheese in the bowl")
+        if task.startswith("pick the "):
+            task = "pick up the " + task.removeprefix("pick the ")
+        digest = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        cache = np.load(self.model_dir / self.manifest["assets"]["prompt_cache"] / f"{digest}.npz")
+        self.metadata.update({"prompt": task, "prompt_cache_sha256": digest})
+        tensors = {name: np.ascontiguousarray(cache[name]) for name in cache.files}
+        for name in ("input_ids", "attention_mask"):
+            values = tensors[name]
+            padded = np.zeros((values.shape[0], self.spec.token_length), dtype=values.dtype)
+            padded[:, : values.shape[1]] = values
+            tensors[name] = np.ascontiguousarray(padded)
+        return tensors
+
+    def _prepare_image(self, value: Any) -> np.ndarray:
+        image = np.asarray(value)
+        if image.ndim == 4:
+            image = image[0]
+        if image.shape[0] == 3 and image.shape[-1] != 3:
+            image = np.moveaxis(image, 0, -1)
+        if np.issubdtype(image.dtype, np.floating):
+            if image.max(initial=0.0) <= 1.0:
+                image = image * 255.0
+            image = np.clip(image, 0.0, 255.0).astype(np.uint8)
+        elif image.dtype != np.uint8:
+            image = np.clip(image, 0, 255).astype(np.uint8)
+
+        shortest = int(self.manifest["inputs"]["shortest_image_edge"])
+        crop_fraction = float(self.manifest["inputs"]["crop_fraction"])
+        source_height, source_width = image.shape[:2]
+        square = max(source_height, source_width)
+        padded = np.zeros((square, square, 3), dtype=np.uint8)
+        top = (square - source_height) // 2
+        left = (square - source_width) // 2
+        padded[top : top + source_height, left : left + source_width] = image
+        pil_image = Image.fromarray(padded, mode="RGB").resize((shortest, shortest), Image.Resampling.BOX)
+        crop = int(shortest * crop_fraction)
+        crop_left = (shortest - crop) // 2
+        crop_top = (shortest - crop) // 2
+        pil_image = pil_image.crop((crop_left, crop_top, crop_left + crop, crop_top + crop))
+        pil_image = pil_image.resize((shortest, shortest), Image.Resampling.BOX)
+        height, width = self.spec.image_size
+        pil_image = pil_image.resize((width, height), Image.Resampling.BICUBIC)
+        array = np.asarray(pil_image, dtype=np.float32) * (2.0 / 255.0) - 1.0
+        return np.ascontiguousarray(np.moveaxis(array, -1, 0)[None].astype(np.float16))
+
+    def _normalize_state(self, state: Any) -> np.ndarray:
+        values = np.asarray(state, dtype=np.float32).reshape(-1)
+        output = np.zeros((1, 1, self.spec.max_state_dim), dtype=np.float32)
+        offset = 0
+        for key in self.manifest["features"]["states"]:
+            stats = self._stats["state"][key]
+            state_min = np.asarray(stats["min"], dtype=np.float32)
+            state_max = np.asarray(stats["max"], dtype=np.float32)
+            dim = state_min.shape[0]
+            raw = values[offset : offset + dim]
+            offset += dim
+            normalized = (raw - state_min) * (2.0 / (state_max - state_min + 1e-8)) - 1.0
+            output[0, 0, offset - dim : offset] = np.clip(normalized, -1.0, 1.0)
+        return np.ascontiguousarray(output.astype(np.float16))
+
+    def _unnormalize_actions(self, actions: np.ndarray) -> np.ndarray:
+        out = np.zeros((self.spec.action_horizon, self.spec.action_dim), dtype=np.float32)
+        offset = 0
+        for key in self.manifest["features"]["actions"]:
+            stats = self._stats["action"][key]
+            action_min = np.asarray(stats["min"], dtype=np.float32)
+            action_max = np.asarray(stats["max"], dtype=np.float32)
+            dim = action_min.shape[0]
+            normalized = np.clip(
+                actions[: self.spec.action_horizon, offset : offset + dim],
+                -1.0,
+                1.0,
+            )
+            out[:, offset : offset + dim] = 0.5 * (normalized + 1.0) * (action_max - action_min) + action_min
+            offset += dim
+        return np.ascontiguousarray(out)
+
+    def run_once(
+        self,
+        *,
+        images: list[Any] | tuple[Any, ...] | None = None,
+        prompt: str | None = None,
+        state: Any | None = None,
+    ):
+        preprocess_start = perf_counter()
+        if images is None:
+            tensors = {
+                "input_ids": self.backbone_inputs["input_ids"].astype(np.int64),
+                "attention_mask": self.backbone_inputs["attention_mask"].astype(np.int64),
+                "pixel_values_0": self.backbone_inputs["pixel_values_0"].astype(np.float16),
+                "pixel_values_1": self.backbone_inputs["pixel_values_1"].astype(np.float16),
+                "state": self.action_loop_inputs["state"].astype(np.float16),
+                "embodiment_id": self.action_loop_inputs["embodiment_id"].astype(np.int64),
+                "initial_actions": self.action_loop_inputs["initial_actions"].astype(np.float16),
+            }
+        else:
+            prompt_cache = self._prompt_cache(prompt)
+            tensors = {
+                "input_ids": prompt_cache["input_ids"].astype(np.int64),
+                "attention_mask": prompt_cache["attention_mask"].astype(np.int64),
+                "pixel_values_0": self._prepare_image(images[0]),
+                "pixel_values_1": self._prepare_image(images[1]),
+                "state": self._normalize_state(state),
+                "embodiment_id": self.action_loop_inputs["embodiment_id"].astype(np.int64),
+                "initial_actions": self.action_loop_inputs["initial_actions"].astype(np.float16),
+            }
+        preprocess_ms = (perf_counter() - preprocess_start) * 1000.0
+
+        result = self._runner.run_once(tensors)
+        postprocess_start = perf_counter()
+        actions = np.asarray(result.action, dtype=np.float32).reshape(result.action_shape)[0]
+        actions = self._unnormalize_actions(actions)
+        postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
+        self.metadata = {
+            "model": "groot",
+            "model_dir": str(self.model_dir),
+            "engine_dir": str(self.engine_dir),
+            "action_horizon": self.action_horizon,
+            "action_dim": self.action_dim,
+            "num_cameras": self.spec.num_cameras,
+            "prompt": self.metadata.get("prompt"),
+            "prompt_cache_sha256": self.metadata.get("prompt_cache_sha256"),
+            "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+            "preprocess_ms": preprocess_ms,
+            "postprocess_ms": postprocess_ms,
+            **result.to_dict(),
+        }
+        return actions
+
+
+@dataclass(frozen=True)
+class Dit4DitModelSpec:
+    num_cameras: int
+    view_size: tuple[int, int]
+    concat_image_size: tuple[int, int]
+    state_dim: int
+    action_horizon: int
+    action_dim: int
+    action_latent_dim: int
+
+
+@dataclass
+class Dit4DitRunnerWrapper:
+    model_dir: Path = DEFAULT_DIT4DIT_MODEL_DIR
+
+    def __post_init__(self) -> None:
+        self.model_dir = Path(self.model_dir)
+        self.engine_dir = self.model_dir / DIT4DIT_ENGINE_DIR
+        self.manifest = json.loads((self.model_dir / DIT4DIT_MANIFEST_PATH).read_text())
+        self.prompt_cache_index = json.loads((self.model_dir / DIT4DIT_PROMPT_CACHE_INDEX_PATH).read_text())
+        self._stats = json.loads((self.model_dir / DIT4DIT_DATASET_STATS_PATH).read_text())
+        self.spec = self._load_spec()
+        constants = np.load(self.model_dir / DIT4DIT_CONSTANTS_PATH)
+        self.constants = {name: np.ascontiguousarray(constants[name]) for name in constants.files}
+        self.initial_actions = np.ascontiguousarray(
+            np.load(self.model_dir / DIT4DIT_INITIAL_ACTIONS_PATH)["actions"].astype(np.float16)
+        )
+        self._runner = picpp.Dit4DitOfflineRunner(self.engine_dir)
+        self._runner.load()
+        self._input_shapes = self._runner.input_shapes()
+        self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
+
+    @property
+    def input_shapes(self) -> dict[str, list[int]]:
+        return self._input_shapes
+
+    @property
+    def num_cameras(self) -> int:
+        return self.spec.num_cameras
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        return self.spec.view_size
+
+    @property
+    def state_dim(self) -> int:
+        return 8
+
+    @property
+    def action_horizon(self) -> int:
+        return self.spec.action_horizon
+
+    @property
+    def action_dim(self) -> int:
+        return self.spec.action_dim
+
+    @property
+    def default_prompt(self) -> str:
+        return str(self.prompt_cache_index[0]["task"])
+
+    def _load_spec(self) -> Dit4DitModelSpec:
+        inputs = self.manifest["inputs"]
+        action = self.manifest["action"]
+        action_stats = self._stats[DIT4DIT_ACTION_STATS_KEY]["action"]
+        view_size = tuple(int(value) for value in inputs["view_size"])
+        concat_image_size = tuple(int(value) for value in inputs["concat_image_size"])
+        return Dit4DitModelSpec(
+            num_cameras=int(inputs["views"]),
+            view_size=(view_size[0], view_size[1]),
+            concat_image_size=(concat_image_size[0], concat_image_size[1]),
+            state_dim=int(inputs["state_dim"]),
+            action_horizon=int(action["horizon"]),
+            action_dim=len(action_stats["min"]),
+            action_latent_dim=int(action["dim"]),
+        )
+
+    def _prompt_cache(self, prompt: str | None) -> dict[str, np.ndarray]:
+        task = self.default_prompt if prompt is None else prompt.strip()
+        digest = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        cache = np.load(self.model_dir / "prompt_embeds" / f"{digest}.npz")
+        self.metadata.update({"prompt": task, "prompt_cache_sha256": digest})
+        return {name: np.ascontiguousarray(cache[name]) for name in cache.files}
+
+    def _prepare_image(self, value: Any) -> np.ndarray:
+        image = np.asarray(value)
+        if image.ndim == 4:
+            image = image[0]
+        if image.shape[0] == 3 and image.shape[-1] != 3:
+            image = np.moveaxis(image, 0, -1)
+        if np.issubdtype(image.dtype, np.floating):
+            if image.max(initial=0.0) <= 1.0:
+                image = image * 255.0
+            image = np.clip(image, 0.0, 255.0).astype(np.uint8)
+        elif image.dtype != np.uint8:
+            image = np.clip(image, 0, 255).astype(np.uint8)
+
+        height, width = self.spec.view_size
+        import cv2
+
+        resized = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        return np.moveaxis(np.asarray(resized, dtype=np.float32) / 255.0, -1, 0)
+
+    def _prepare_video(self, images: list[Any] | tuple[Any, ...]) -> np.ndarray:
+        left = self._prepare_image(images[0])
+        right = self._prepare_image(images[1])
+        frame = np.concatenate([left, right], axis=2) * 2.0 - 1.0
+        video = np.zeros((1, 3, 5, *self.spec.concat_image_size), dtype=np.float16)
+        video[:, :, 0] = frame.astype(np.float16)
+        return np.ascontiguousarray(video)
+
+    def _prepare_state(self, state: Any) -> np.ndarray:
+        values = np.asarray(state, dtype=np.float32).reshape(-1)[:8]
+        encoded = np.stack([np.sin(values), np.cos(values)], axis=1).reshape(1, 1, self.spec.state_dim)
+        return np.ascontiguousarray(encoded.astype(np.float16))
+
+    def _unnormalize_actions(self, actions: np.ndarray) -> np.ndarray:
+        stats = self._stats[DIT4DIT_ACTION_STATS_KEY]["action"]
+        mask = np.asarray(stats.get("mask", np.ones_like(stats["min"], dtype=np.bool_)), dtype=np.bool_)
+        action_low = np.asarray(stats["min"], dtype=np.float32)
+        action_high = np.asarray(stats["max"], dtype=np.float32)
+        normalized = np.clip(actions[:, : self.spec.action_dim], -1.0, 1.0)
+        normalized[:, 6] = np.where(normalized[:, 6] < 0.5, 0.0, 1.0)
+        return np.ascontiguousarray(
+            np.where(
+                mask,
+                0.5 * (normalized + 1.0) * (action_high - action_low) + action_low,
+                normalized,
+            ).astype(np.float32)
+        )
+
+    def _runtime_rng(self, prompt_digest: str, state: Any) -> np.random.Generator:
+        values = np.asarray(state, dtype=np.float32).reshape(-1)[:8]
+        digest = hashlib.sha256()
+        digest.update(prompt_digest.encode("utf-8"))
+        digest.update(values.tobytes())
+        seed = int.from_bytes(digest.digest()[:8], "little")
+        return np.random.default_rng(seed)
+
+    def run_once(
+        self,
+        *,
+        images: list[Any] | tuple[Any, ...],
+        prompt: str | None = None,
+        state: Any,
+    ):
+        preprocess_start = perf_counter()
+        prompt_cache = self._prompt_cache(prompt)
+        prompt_digest = str(self.metadata["prompt_cache_sha256"])
+        rng = self._runtime_rng(prompt_digest, state)
+        sample_noise = rng.standard_normal(self.constants["sample_noise"].shape).astype(np.float16)
+        latents = rng.standard_normal(self.constants["latents"].shape).astype(np.float32)
+        initial_actions = rng.standard_normal(self.initial_actions.shape).astype(np.float16)
+        tensors = {
+            "video_bcthw": self._prepare_video(images),
+            "sample_noise": np.ascontiguousarray(sample_noise),
+            "latents": np.ascontiguousarray(latents),
+            "cond_mask": self.constants["cond_mask"].astype(np.float32),
+            "cond_indicator": self.constants["cond_indicator"].astype(np.float32),
+            "prompt_embeds": prompt_cache["prompt_embeds"].astype(np.float16),
+            "padding_mask": self.constants["padding_mask"].astype(np.float32),
+            "sigma_t": self.constants["sigma_t"].astype(np.float32),
+            "state": self._prepare_state(state),
+            "initial_actions": np.ascontiguousarray(initial_actions),
+        }
+        preprocess_ms = (perf_counter() - preprocess_start) * 1000.0
+
+        result = self._runner.run_once(tensors)
+        postprocess_start = perf_counter()
+        actions = np.asarray(result.action, dtype=np.float32).reshape(result.action_shape)[0]
+        actions = self._unnormalize_actions(actions)
+        postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
+        self.metadata = {
+            "model": "dit4dit",
+            "model_dir": str(self.model_dir),
+            "engine_dir": str(self.engine_dir),
+            "num_cameras": self.spec.num_cameras,
+            "prompt": self.metadata.get("prompt"),
+            "prompt_cache_sha256": self.metadata.get("prompt_cache_sha256"),
+            "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+            "preprocess_ms": preprocess_ms,
+            "postprocess_ms": postprocess_ms,
+            **result.to_dict(),
+        }
+        return actions
 
 
 @dataclass(frozen=True)
@@ -230,6 +653,189 @@ class QwenVlaRunnerWrapper:
             "model_dir": str(self.model_dir),
             "engine_dir": str(self.engine_dir),
             "num_cameras": self.spec.num_cameras,
+            "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
+            "preprocess_ms": preprocess_ms,
+            "postprocess_ms": postprocess_ms,
+            **result.to_dict(),
+        }
+        return actions
+
+
+@dataclass(frozen=True)
+class StarVlaModelSpec:
+    num_cameras: int
+    image_size: tuple[int, int]
+    action_horizon: int
+    action_dim: int
+    patch_size: int
+    temporal_patch_size: int
+    merge_size: int
+    processor_size: tuple[int, int]
+
+
+@dataclass
+class StarVlaRunnerWrapper:
+    model_dir: Path = DEFAULT_STARVLA_MODEL_DIR
+
+    def __post_init__(self) -> None:
+        self.model_dir = Path(self.model_dir)
+        self.engine_dir = self.model_dir / STARVLA_ENGINE_DIR
+        self.manifest = json.loads((self.model_dir / STARVLA_MANIFEST_PATH).read_text())
+        self.prompt_cache_index = json.loads((self.model_dir / STARVLA_PROMPT_CACHE_INDEX_PATH).read_text())
+        self.spec = self._load_spec()
+        self._stats = json.loads((self.model_dir / STARVLA_DATASET_STATS_PATH).read_text())
+        self._runner = picpp.StarVlaOfflineRunner(self.engine_dir)
+        self._runner.load()
+        self._input_shapes = self._runner.input_shapes()
+        self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
+
+    @property
+    def input_shapes(self) -> dict[str, list[int]]:
+        return self._input_shapes
+
+    @property
+    def num_cameras(self) -> int:
+        return self.spec.num_cameras
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        return self.spec.image_size
+
+    @property
+    def state_dim(self) -> int:
+        return 0
+
+    @property
+    def action_horizon(self) -> int:
+        return self.spec.action_horizon
+
+    @property
+    def action_dim(self) -> int:
+        return self.spec.action_dim
+
+    @property
+    def default_prompt(self) -> str:
+        return str(self.prompt_cache_index[0]["task"])
+
+    def _load_spec(self) -> StarVlaModelSpec:
+        inputs = self.manifest["inputs"]
+        qwen = self.manifest["qwen"]
+        action = self.manifest["action"]
+        image_size = tuple(int(value) for value in inputs["image_size"])
+        processor_size = tuple(int(value) for value in qwen["processor_resize"])
+        return StarVlaModelSpec(
+            num_cameras=int(inputs["num_cameras"]),
+            image_size=(image_size[0], image_size[1]),
+            action_horizon=int(action["horizon"]),
+            action_dim=int(action["dim"]),
+            patch_size=int(qwen["patch_size"]),
+            temporal_patch_size=int(qwen["temporal_patch_size"]),
+            merge_size=int(qwen["merge_size"]),
+            processor_size=(processor_size[0], processor_size[1]),
+        )
+
+    def _prompt_cache(self, prompt: str | None) -> dict[str, np.ndarray]:
+        task = self.default_prompt if prompt is None else prompt.strip()
+        digest = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        cache = np.load(self.model_dir / self.manifest["qwen"]["prompt_cache"] / f"{digest}.npz")
+        self.metadata.update({"prompt": task, "prompt_cache_sha256": digest})
+        return {name: np.ascontiguousarray(cache[name]) for name in cache.files}
+
+    def _prepare_image(self, value: Any) -> np.ndarray:
+        image = np.asarray(value)
+        if image.ndim == 4:
+            image = image[0]
+        if image.shape[0] == 3 and image.shape[-1] != 3:
+            image = np.moveaxis(image, 0, -1)
+        if np.issubdtype(image.dtype, np.floating):
+            if image.max(initial=0.0) <= 1.0:
+                image = image * 255.0
+            image = np.clip(image, 0.0, 255.0).astype(np.uint8)
+        elif image.dtype != np.uint8:
+            image = np.clip(image, 0, 255).astype(np.uint8)
+
+        height, width = self.spec.image_size
+        processor_height, processor_width = self.spec.processor_size
+        resized = Image.fromarray(image, mode="RGB").resize((width, height), Image.Resampling.BILINEAR)
+        qwen_image = resized.resize((processor_width, processor_height), Image.Resampling.BICUBIC)
+        array = np.asarray(qwen_image, dtype=np.float32) * (1.0 / 127.5) - 1.0
+        return np.moveaxis(array, -1, 0)
+
+    def _patchify_image(self, image: np.ndarray) -> np.ndarray:
+        patch = self.spec.patch_size
+        temporal_patch = self.spec.temporal_patch_size
+        merge = self.spec.merge_size
+        channel, height, width = image.shape
+        grid_t = 1
+        grid_h = height // patch
+        grid_w = width // patch
+        patches = np.repeat(image[None, None], temporal_patch, axis=1)
+        patches = patches.reshape(
+            1,
+            grid_t,
+            temporal_patch,
+            channel,
+            grid_h // merge,
+            merge,
+            patch,
+            grid_w // merge,
+            merge,
+            patch,
+        )
+        patches = patches.transpose(0, 1, 4, 7, 5, 8, 3, 2, 6, 9)
+        return patches.reshape(1, grid_t * grid_h * grid_w, channel * temporal_patch * patch * patch)[0]
+
+    def _prepare_pixel_values(self, images: list[Any] | tuple[Any, ...]) -> np.ndarray:
+        prepared = [self._patchify_image(self._prepare_image(image)) for image in images[: self.spec.num_cameras]]
+        return np.ascontiguousarray(np.concatenate(prepared, axis=0).astype(np.float16))
+
+    def _unnormalize_actions(self, actions: np.ndarray) -> np.ndarray:
+        stats = self._stats[STARVLA_ACTION_STATS_KEY]["action"]
+        mask = np.asarray(stats.get("mask", np.ones_like(stats["min"], dtype=np.bool_)), dtype=np.bool_)
+        action_min = np.asarray(stats["min"], dtype=np.float32)
+        action_max = np.asarray(stats["max"], dtype=np.float32)
+        normalized = actions[:, : self.spec.action_dim].astype(np.float32)
+        output = normalized.copy()
+        output[:, mask] = (
+            0.5
+            * (np.clip(normalized[:, mask], -1.0, 1.0) + 1.0)
+            * (action_max[mask] - action_min[mask])
+            + action_min[mask]
+        )
+        return np.ascontiguousarray(output.astype(np.float32))
+
+    def run_once(
+        self,
+        *,
+        images: list[Any] | tuple[Any, ...],
+        prompt: str | None = None,
+        state: Any | None = None,
+    ):
+        _ = state
+        preprocess_start = perf_counter()
+        prompt_cache = self._prompt_cache(prompt)
+        tensors = {
+            "input_ids": prompt_cache["input_ids"].astype(np.int64),
+            "attention_mask": prompt_cache["attention_mask"].astype(np.float16),
+            "position_ids": prompt_cache["position_ids"].astype(np.int64),
+            "visual_select": prompt_cache["visual_select"].astype(np.float16),
+            "action_select": prompt_cache["action_select"].astype(np.float16),
+            "pixel_values": self._prepare_pixel_values(images),
+        }
+        preprocess_ms = (perf_counter() - preprocess_start) * 1000.0
+
+        result = self._runner.run_once(tensors)
+        postprocess_start = perf_counter()
+        actions = np.asarray(result.action, dtype=np.float32).reshape(result.action_shape)[0]
+        actions = self._unnormalize_actions(actions)
+        postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
+        self.metadata = {
+            "model": "starvla",
+            "model_dir": str(self.model_dir),
+            "engine_dir": str(self.engine_dir),
+            "num_cameras": self.spec.num_cameras,
+            "prompt": self.metadata.get("prompt"),
+            "prompt_cache_sha256": self.metadata.get("prompt_cache_sha256"),
             "input_shapes": {name: list(array.shape) for name, array in tensors.items()},
             "preprocess_ms": preprocess_ms,
             "postprocess_ms": postprocess_ms,
@@ -929,10 +1535,37 @@ def build_fastwam_runner(
     )
 
 
+def build_dit4dit_runner(
+    *,
+    model_dir: str | Path | None = None,
+) -> Dit4DitRunnerWrapper:
+    return Dit4DitRunnerWrapper(
+        model_dir=DEFAULT_DIT4DIT_MODEL_DIR if model_dir is None else Path(model_dir),
+    )
+
+
 def build_smolvla_runner(
     *,
     model_dir: str | Path | None = None,
 ) -> SmolVlaRunnerWrapper:
     return SmolVlaRunnerWrapper(
         model_dir=DEFAULT_SMOLVLA_MODEL_DIR if model_dir is None else Path(model_dir),
+    )
+
+
+def build_groot_runner(
+    *,
+    model_dir: str | Path | None = None,
+) -> GrootRunnerWrapper:
+    return GrootRunnerWrapper(
+        model_dir=DEFAULT_GROOT_MODEL_DIR if model_dir is None else Path(model_dir),
+    )
+
+
+def build_starvla_runner(
+    *,
+    model_dir: str | Path | None = None,
+) -> StarVlaRunnerWrapper:
+    return StarVlaRunnerWrapper(
+        model_dir=DEFAULT_STARVLA_MODEL_DIR if model_dir is None else Path(model_dir),
     )

@@ -2553,9 +2553,11 @@ lerobot = [
 ]
 libero = [
     { name = "bddl" },
+    { name = "cloudpickle" },
     { name = "easydict" },
     { name = "future" },
     { name = "gym" },
+    { name = "gymnasium" },
     { name = "matplotlib" },
     { name = "mujoco" },
     { name = "pyyaml" },
@@ -2565,10 +2567,12 @@ libero = [
 [package.metadata]
 requires-dist = [
     { name = "bddl", marker = "extra == 'libero'", specifier = "==1.0.1" },
+    { name = "cloudpickle", marker = "extra == 'libero'", specifier = "==3.1.2" },
     { name = "datasets", specifier = ">=2.19" },
     { name = "easydict", marker = "extra == 'libero'", specifier = "==1.9" },
     { name = "future", marker = "extra == 'libero'", specifier = "==1.0.0" },
     { name = "gym", marker = "extra == 'libero'", specifier = "==0.25.2" },
+    { name = "gymnasium", marker = "extra == 'libero'", specifier = "==0.29.1" },
     { name = "huggingface-hub", specifier = ">=0.29" },
     { name = "lerobot", marker = "extra == 'lerobot'", specifier = "==0.3.3" },
     { name = "matplotlib", marker = "extra == 'libero'", specifier = "==3.10.9" },

@@ -7,14 +7,12 @@ import sys
 from typing import Annotated, Literal, Union
 from rich.traceback import install as install_rich_traceback
 import tyro
-from pi_cpp.commands.client import run_client
-from pi_cpp.commands.eval import run_eval
 from pi_cpp.commands.latency import run_latency
 from pi_cpp.commands.server import run_server
 
-EvalModel = Literal["pi05", "fastwam", "qwenvla", "smolvla"]
-LatencyModel = Literal["pi05", "fastwam", "qwenvla", "smolvla"]
-ServerModel = Literal["pi05", "fastwam", "qwenvla", "smolvla"]
+EvalModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
+LatencyModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
+ServerModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
 
 
 @dataclass(kw_only=True)
@@ -58,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     command = tyro.cli(Command, args=list(sys.argv[1:] if argv is None else argv), prog="picpp")
 
     if isinstance(command, EvalConfig):
+        from pi_cpp.commands.eval import run_eval
+
         return run_eval(model=command.model, dataset=command.dataset, model_dir=command.model_dir)
 
     if isinstance(command, LatencyConfig):
@@ -72,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if isinstance(command, ClientConfig):
+        from pi_cpp.commands.client import run_client
+
         return run_client(host=command.host, port=command.port)
 
 

@@ -75,10 +75,13 @@ set(CUDA_RUNTIME_LIBRARY ${PI_CPP_FOUND_CUDA_RUNTIME_LIBRARY})
 message(STATUS "pi.cpp TensorRT runtime: ON")
 target_sources(pi_cpp_runtime PRIVATE
   src/engine/trt_engine_tensorrt.cpp
+  src/runtime/dit4dit_offline_tensorrt.cpp
   src/runtime/fastwam_offline_tensorrt.cpp
+  src/runtime/groot_offline_tensorrt.cpp
   src/runtime/pi05_offline_tensorrt.cpp
   src/runtime/qwenvla_offline_tensorrt.cpp
   src/runtime/smolvla_offline_tensorrt.cpp
+  src/runtime/starvla_offline_tensorrt.cpp
   src/runtime/utils/tensorrt_runtime.cpp
 )
 target_include_directories(pi_cpp_runtime SYSTEM PUBLIC

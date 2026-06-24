@@ -6,9 +6,17 @@ from pathlib import Path
 from typing import Literal
 from policy_websocket import WebsocketPolicyServer
 import policy_websocket.websocket_server as websocket_server_module
-from pi_cpp.server.policy import FastWamPolicy, Pi05Policy, QwenVlaPolicy, SmolVlaPolicy
+from pi_cpp.server.policy import (
+    Dit4DitPolicy,
+    FastWamPolicy,
+    GrootPolicy,
+    Pi05Policy,
+    QwenVlaPolicy,
+    SmolVlaPolicy,
+    StarVlaPolicy,
+)
 
-Model = Literal["pi05", "fastwam", "qwenvla", "smolvla"]
+Model = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
 websocket_server_module._server.serve = partial(
     websocket_server_module._server.serve,
     ping_interval=None,
@@ -25,6 +33,12 @@ def run_server(*, model: Model, model_dir: Path, host: str, port: int) -> int:
         policy = QwenVlaPolicy(model_dir=model_dir)
     elif model == "smolvla":
         policy = SmolVlaPolicy(model_dir=model_dir)
+    elif model == "dit4dit":
+        policy = Dit4DitPolicy(model_dir=model_dir)
+    elif model == "groot":
+        policy = GrootPolicy(model_dir=model_dir)
+    elif model == "starvla":
+        policy = StarVlaPolicy(model_dir=model_dir)
     else:
         raise ValueError(f"unsupported server model: {model}")
 

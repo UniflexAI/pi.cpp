@@ -1,9 +1,15 @@
 """Python entrypoints for pi.cpp."""
 
 __all__ = [
+    "Dit4DitOfflineRunner",
+    "Dit4DitResult",
+    "Dit4DitRunnerWrapper",
     "FastWamOfflineRunner",
     "FastWamResult",
     "FastWamRunnerWrapper",
+    "GrootOfflineRunner",
+    "GrootResult",
+    "GrootRunnerWrapper",
     "Pi05OfflineRunner",
     "Pi05Result",
     "Pi05RunnerWrapper",
@@ -13,43 +19,67 @@ __all__ = [
     "SmolVlaOfflineRunner",
     "SmolVlaResult",
     "SmolVlaRunnerWrapper",
+    "StarVlaOfflineRunner",
+    "StarVlaResult",
+    "StarVlaRunnerWrapper",
     "build_fastwam_runner",
+    "build_dit4dit_runner",
+    "build_groot_runner",
     "build_pi05_runner",
     "build_qwenvla_runner",
     "build_smolvla_runner",
+    "build_starvla_runner",
 ]
 
 
 def __getattr__(name: str):
     if name in {
         "FastWamRunnerWrapper",
+        "Dit4DitRunnerWrapper",
+        "GrootRunnerWrapper",
         "Pi05RunnerWrapper",
         "QwenVlaRunnerWrapper",
         "SmolVlaRunnerWrapper",
+        "StarVlaRunnerWrapper",
         "build_fastwam_runner",
+        "build_dit4dit_runner",
+        "build_groot_runner",
         "build_pi05_runner",
         "build_qwenvla_runner",
         "build_smolvla_runner",
+        "build_starvla_runner",
     }:
         from pi_cpp.runner_wrapper import (
             FastWamRunnerWrapper,
+            Dit4DitRunnerWrapper,
+            GrootRunnerWrapper,
             Pi05RunnerWrapper,
             QwenVlaRunnerWrapper,
             SmolVlaRunnerWrapper,
+            StarVlaRunnerWrapper,
             build_fastwam_runner,
+            build_dit4dit_runner,
+            build_groot_runner,
             build_pi05_runner,
             build_qwenvla_runner,
             build_smolvla_runner,
+            build_starvla_runner,
         )
 
         globals()["FastWamRunnerWrapper"] = FastWamRunnerWrapper
+        globals()["Dit4DitRunnerWrapper"] = Dit4DitRunnerWrapper
+        globals()["GrootRunnerWrapper"] = GrootRunnerWrapper
         globals()["Pi05RunnerWrapper"] = Pi05RunnerWrapper
         globals()["QwenVlaRunnerWrapper"] = QwenVlaRunnerWrapper
         globals()["SmolVlaRunnerWrapper"] = SmolVlaRunnerWrapper
+        globals()["StarVlaRunnerWrapper"] = StarVlaRunnerWrapper
         globals()["build_fastwam_runner"] = build_fastwam_runner
+        globals()["build_dit4dit_runner"] = build_dit4dit_runner
+        globals()["build_groot_runner"] = build_groot_runner
         globals()["build_pi05_runner"] = build_pi05_runner
         globals()["build_qwenvla_runner"] = build_qwenvla_runner
         globals()["build_smolvla_runner"] = build_smolvla_runner
+        globals()["build_starvla_runner"] = build_starvla_runner
         return globals()[name]
 
     if name not in __all__:

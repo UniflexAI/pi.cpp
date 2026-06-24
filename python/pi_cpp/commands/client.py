@@ -3,8 +3,11 @@
 from __future__ import annotations
 from collections import deque
 from functools import partial
+import json
+import os
 import pickle
 from pathlib import Path
+import sys
 from time import perf_counter
 from typing import Any
 import zipfile
@@ -23,41 +26,24 @@ TRIALS_PER_TASK = 10
 DEFAULT_SEED = 7
 LIBERO_DUMMY_ACTION = [0.0] * 6 + [-1.0]
 
-PI05_NUM_STEPS_WAIT = 10
-PI05_REPLAN_STEPS = 5
-PI05_MAX_STEPS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
-
-FASTWAM_NUM_STEPS_WAIT = 30
-FASTWAM_REPLAN_STEPS = 10
-FASTWAM_MAX_STEPS = {
+LIBERO_NUM_STEPS_WAIT = 30
+LIBERO_MAX_STEPS = {
     "libero_spatial": 400,
     "libero_object": 400,
     "libero_goal": 400,
-    "libero_10": 700,
+    "libero_10": 800,
+}
+MODEL_REPLAN_STEPS = {
+    "pi05": 5,
+    "fastwam": 10,
+    "qwenvla": 8,
+    "smolvla": 10,
+    "dit4dit": 8,
+    "groot": 16,
+    "starvla": 8,
 }
 
-QWENVLA_NUM_STEPS_WAIT = 10
-QWENVLA_REPLAN_STEPS = 8
-QWENVLA_MAX_STEPS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
 
-SMOLVLA_NUM_STEPS_WAIT = 10
-SMOLVLA_REPLAN_STEPS = 10
-SMOLVLA_MAX_STEPS = {
-    "libero_spatial": 220,
-    "libero_object": 280,
-    "libero_goal": 300,
-    "libero_10": 520,
-}
 websocket_client_module.websockets.sync.client.connect = partial(
     websocket_client_module.websockets.sync.client.connect,
     ping_interval=None,
@@ -78,40 +64,16 @@ def _quat_to_axis_angle(quat: np.ndarray) -> np.ndarray:
     return (quat[:3] * 2.0 * np.arccos(quat[3])) / denom
 
 
-def _model_eval_config(model: str, task_suite_name: str) -> tuple[int, int, int]:
-    if model == "pi05":
-        return PI05_MAX_STEPS[task_suite_name], PI05_NUM_STEPS_WAIT, PI05_REPLAN_STEPS
-    if model == "fastwam":
-        return FASTWAM_MAX_STEPS[task_suite_name], FASTWAM_NUM_STEPS_WAIT, FASTWAM_REPLAN_STEPS
-    if model == "qwenvla":
-        return QWENVLA_MAX_STEPS[task_suite_name], QWENVLA_NUM_STEPS_WAIT, QWENVLA_REPLAN_STEPS
-    if model == "smolvla":
-        return SMOLVLA_MAX_STEPS[task_suite_name], SMOLVLA_NUM_STEPS_WAIT, SMOLVLA_REPLAN_STEPS
-    raise ValueError(f"unsupported client model: {model}")
-
-
-def _task_language(path: Path, model: str) -> str:
-    if model == "qwenvla":
-        name = path.name
-        if name[0].isupper():
-            offset = 8 if "SCENE10" in name else 7
-            name = name[name.find("SCENE") + offset :]
-        return name.removesuffix(".bddl").replace("_", " ")
-
-    for line in path.read_text().splitlines():
-        text = line.strip()
-        if text.startswith("(:language "):
-            return text.removeprefix("(:language ").removesuffix(")")
-    raise ValueError(f"LIBERO task language not found in {path}")
-
-
-def _make_env(env_cls: Any, task_bddl_file: Path, model: str) -> tuple[Any, str]:
+def _make_env(env_cls: Any, task_bddl_file: Path) -> tuple[Any, str]:
     env = env_cls(
         bddl_file_name=str(task_bddl_file),
         camera_heights=LIBERO_RESOLUTION,
         camera_widths=LIBERO_RESOLUTION,
     )
-    return env, _task_language(task_bddl_file, model)
+    for line in task_bddl_file.read_text().splitlines():
+        text = line.strip()
+        if text.startswith("(:language "):
+            return env, text.removeprefix("(:language ").removesuffix(")")
 
 
 def _run_episode(
@@ -193,6 +155,11 @@ def _run_episode(
 
 
 def run_client(*, host: str, port: int) -> int:
+    data_dir = Path(os.environ.get("PI_CPP_DATA_DIR", Path.cwd() / "data")).expanduser()
+    libero_source_root = data_dir / "libero" / "LIBERO"
+    os.environ["LIBERO_CONFIG_PATH"] = str(libero_source_root.parent / ".libero")
+    sys.path.insert(0, str(libero_source_root))
+
     from libero.libero import get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
 
@@ -212,7 +179,9 @@ def run_client(*, host: str, port: int) -> int:
         bddl_dir = Path(get_libero_path("bddl_files")) / task_suite_name
         init_states_dir = Path(get_libero_path("init_states")) / task_suite_name
         task_bddl_files = sorted(bddl_dir.glob("*.bddl"))
-        max_steps, num_steps_wait, replan_steps = _model_eval_config(model, task_suite_name)
+        max_steps = LIBERO_MAX_STEPS[task_suite_name]
+        num_steps_wait = LIBERO_NUM_STEPS_WAIT
+        replan_steps = MODEL_REPLAN_STEPS[model]
         suite_successes = 0
         suite_episodes = 0
         task_results: list[dict[str, object]] = []
@@ -220,7 +189,7 @@ def run_client(*, host: str, port: int) -> int:
         for task_id, task_bddl_file in track(enumerate(task_bddl_files), total=len(task_bddl_files), description=task_suite_name):
             with zipfile.ZipFile(init_states_dir / f"{task_bddl_file.stem}.pruned_init") as archive:
                 initial_states = pickle.loads(archive.read("archive/data.pkl"))
-            env, task_description = _make_env(OffScreenRenderEnv, task_bddl_file, model)
+            env, task_description = _make_env(OffScreenRenderEnv, task_bddl_file)
             env.seed(DEFAULT_SEED)
 
             task_successes = 0
@@ -292,6 +261,7 @@ def run_client(*, host: str, port: int) -> int:
         )
     ]
     summary = {
+        "command": "eval",
         "model": model,
         "task_suites": TASK_SUITE_NAMES,
         "trials_per_task": TRIALS_PER_TASK,
@@ -307,6 +277,10 @@ def run_client(*, host: str, port: int) -> int:
         "suites": suite_results,
         "episodes_detail": all_episode_results,
     }
+    eval_path = Path(str(metadata["model_dir"])).expanduser() / "eval.json"
+    summary["eval_result_path"] = str(eval_path)
+    eval_path.parent.mkdir(parents=True, exist_ok=True)
+    eval_path.write_text(json.dumps(summary, indent=2) + "\n")
     console.print_json(data=summary)
     client.close()
     return 0

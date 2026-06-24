@@ -25,9 +25,11 @@ dependencies = [
 lerobot = ["lerobot==0.3.3"]
 libero = [
   "bddl==1.0.1",
+  "cloudpickle==3.1.2",
   "easydict==1.9",
   "future==1.0.0",
   "gym==0.25.2",
+  "gymnasium==0.29.1",
   "matplotlib==3.10.9",
   "mujoco==3.2.3",
   "PyYAML==6.0.3",
