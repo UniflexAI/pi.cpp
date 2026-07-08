@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 import json
 import os
@@ -36,7 +37,7 @@ LIBERO_MAX_STEPS = {
 MODEL_REPLAN_STEPS = {
     "pi05": 5,
     "fastwam": 10,
-    "qwenvla": 8,
+    "semanticvla": 8,
     "smolvla": 10,
     "dit4dit": 8,
     "groot": 16,
@@ -85,6 +86,7 @@ def _run_episode(
     max_steps: int,
     num_steps_wait: int,
     replan_steps: int,
+    async_supervision: bool = False,
 ) -> dict[str, object]:
     episode_start = perf_counter()
     env.reset()
@@ -97,8 +99,28 @@ def _run_episode(
     server_infer_ms: list[float] = []
     success = False
     step_count = 0
+    monitor_checks = 0
+    monitor_replans = 0
+    monitor_stuck_count = 0
+    monitor_pool = ThreadPoolExecutor(max_workers=1) if async_supervision else None
+    monitor_future: Future[Any] | None = None
+    recent_eef_positions: deque[np.ndarray] = deque(maxlen=4)
 
     for _ in range(max_steps + num_steps_wait):
+        if monitor_future is not None and monitor_future.done():
+            monitor_checks += 1
+            needs_replan = float(monitor_future.result()) < 1e-3
+            monitor_future = None
+            if needs_replan and action_plan:
+                monitor_stuck_count += 1
+                if monitor_stuck_count >= 2:
+                    action_plan.clear()
+                    recent_eef_positions.clear()
+                    monitor_replans += 1
+                    monitor_stuck_count = 0
+            else:
+                monitor_stuck_count = 0
+
         if step_count < num_steps_wait:
             obs, reward, done, _ = env.step(LIBERO_DUMMY_ACTION)
             episode_reward += float(reward)
@@ -111,20 +133,21 @@ def _run_episode(
 
         if not action_plan:
             roundtrip_start = perf_counter()
-            state = np.concatenate(
-                (
-                    np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1),
-                    _quat_to_axis_angle(obs["robot0_eef_quat"]),
-                    np.asarray(obs["robot0_gripper_qpos"], dtype=np.float32).reshape(-1),
-                ),
-            )
             result = client.infer(
                 {
                     "images": [
                         np.ascontiguousarray(obs["agentview_image"][::-1, ::-1]),
                         np.ascontiguousarray(obs["robot0_eye_in_hand_image"][::-1, ::-1]),
                     ],
-                    "state": np.ascontiguousarray(state),
+                    "state": np.ascontiguousarray(
+                        np.concatenate(
+                            (
+                                np.asarray(obs["robot0_eef_pos"], dtype=np.float32).reshape(-1),
+                                _quat_to_axis_angle(obs["robot0_eef_quat"]),
+                                np.asarray(obs["robot0_gripper_qpos"], dtype=np.float32).reshape(-1),
+                            ),
+                        )
+                    ),
                     "task": task_description,
                 }
             )
@@ -138,9 +161,19 @@ def _run_episode(
         episode_reward += float(reward)
         episode_len += 1
         step_count += 1
+        if async_supervision:
+            recent_eef_positions.append(np.asarray(obs["robot0_eef_pos"], dtype=np.float32).copy())
+            if monitor_pool is not None and monitor_future is None and action_plan and len(recent_eef_positions) == 4:
+                monitor_future = monitor_pool.submit(
+                    np.linalg.norm,
+                    recent_eef_positions[-1] - recent_eef_positions[0],
+                )
         if done:
             success = True
             break
+
+    if monitor_pool is not None:
+        monitor_pool.shutdown(wait=True)
 
     return {
         "success": success,
@@ -151,10 +184,17 @@ def _run_episode(
         "mean_server_infer_ms": float(np.mean(server_infer_ms)) if server_infer_ms else 0.0,
         "client_roundtrip_ms": episode_roundtrip_ms,
         "server_infer_ms": server_infer_ms,
+        "monitor_checks": monitor_checks,
+        "monitor_replans": monitor_replans,
     }
 
 
-def run_client(*, host: str, port: int) -> int:
+def run_client(
+    *,
+    host: str,
+    port: int,
+    async_supervision: bool = False,
+) -> int:
     data_dir = Path(os.environ.get("PI_CPP_DATA_DIR", Path.cwd() / "data")).expanduser()
     libero_source_root = data_dir / "libero" / "LIBERO"
     os.environ["LIBERO_CONFIG_PATH"] = str(libero_source_root.parent / ".libero")
@@ -203,6 +243,7 @@ def run_client(*, host: str, port: int) -> int:
                     max_steps=max_steps,
                     num_steps_wait=num_steps_wait,
                     replan_steps=replan_steps,
+                    async_supervision=async_supervision,
                 )
                 task_successes += int(episode_result["success"])
                 suite_successes += int(episode_result["success"])
@@ -223,6 +264,8 @@ def run_client(*, host: str, port: int) -> int:
                     "wall_time_s": episode_result["wall_time_s"],
                     "mean_client_roundtrip_ms": episode_result["mean_client_roundtrip_ms"],
                     "mean_server_infer_ms": episode_result["mean_server_infer_ms"],
+                    "monitor_checks": episode_result["monitor_checks"],
+                    "monitor_replans": episode_result["monitor_replans"],
                 }
                 task_episode_results.append(detail)
                 all_episode_results.append(detail)
@@ -252,6 +295,8 @@ def run_client(*, host: str, port: int) -> int:
         console.print_json(data={"event": "suite_result", "suite": suite_results[-1]})
 
     episode_wall_time_s = [float(detail["wall_time_s"]) for detail in all_episode_results]
+    monitor_checks = [int(detail["monitor_checks"]) for detail in all_episode_results]
+    monitor_replans = [int(detail["monitor_replans"]) for detail in all_episode_results]
     client_overhead_ms = [
         roundtrip_ms - infer_ms
         for roundtrip_ms, infer_ms in zip(
@@ -273,6 +318,9 @@ def run_client(*, host: str, port: int) -> int:
         "mean_client_roundtrip_ms": float(np.mean(all_client_roundtrip_ms)) if all_client_roundtrip_ms else 0.0,
         "mean_server_infer_ms": float(np.mean(all_server_infer_ms)) if all_server_infer_ms else 0.0,
         "mean_client_overhead_ms": float(np.mean(client_overhead_ms)) if client_overhead_ms else 0.0,
+        "async_supervision": async_supervision,
+        "monitor_checks": int(np.sum(monitor_checks)),
+        "monitor_replans": int(np.sum(monitor_replans)),
         "metadata": metadata,
         "suites": suite_results,
         "episodes_detail": all_episode_results,

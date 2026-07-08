@@ -10,9 +10,9 @@ import tyro
 from pi_cpp.commands.latency import run_latency
 from pi_cpp.commands.server import run_server
 
-EvalModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
-LatencyModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
-ServerModel = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
+EvalModel = Literal["pi05", "fastwam", "semanticvla", "smolvla", "dit4dit", "groot", "starvla"]
+LatencyModel = Literal["pi05", "fastwam", "semanticvla", "smolvla", "dit4dit", "groot", "starvla"]
+ServerModel = Literal["pi05", "fastwam", "semanticvla", "smolvla", "dit4dit", "groot", "starvla"]
 
 
 @dataclass(kw_only=True)
@@ -41,6 +41,7 @@ class ServerConfig:
 class ClientConfig:
     host: str
     port: int = 8000
+    async_supervision: bool = False
 
 
 Command = Union[
@@ -74,7 +75,11 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(command, ClientConfig):
         from pi_cpp.commands.client import run_client
 
-        return run_client(host=command.host, port=command.port)
+        return run_client(
+            host=command.host,
+            port=command.port,
+            async_supervision=command.async_supervision,
+        )
 
 
 if __name__ == "__main__":

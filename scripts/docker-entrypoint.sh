@@ -12,9 +12,9 @@ case " $* " in
     echo "[pi.cpp] ensuring FastWAM LIBERO TensorRT engines via Makefile"
     make engines_fastwam
     ;;
-  *" --model qwenvla "*)
-    echo "[pi.cpp] ensuring QwenVLA LIBERO TensorRT engines via Makefile"
-    make engines_qwenvla
+  *" --model semanticvla "*)
+    echo "[pi.cpp] ensuring SemanticVLA LIBERO TensorRT engines via Makefile"
+    make engines_semanticvla
     ;;
   *" --model smolvla "*)
     echo "[pi.cpp] ensuring SmolVLA LIBERO TensorRT engines via Makefile"

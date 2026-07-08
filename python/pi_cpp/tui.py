@@ -57,9 +57,8 @@ MODEL_ENV = {
     "fastwam": ("FASTWAM_ONNX_DIR", "FASTWAM_ENGINE_DIR"),
     "fastwam_int8": ("FASTWAM_INT8_ONNX_DIR", "FASTWAM_INT8_ENGINE_DIR"),
     "smolvla": ("SMOLVLA_ONNX_DIR", "SMOLVLA_ENGINE_DIR"),
-    "qwenvla": ("QWENVLA_ONNX_DIR", "QWENVLA_ENGINE_DIR"),
+    "semanticvla": ("SEMANTICVLA_ONNX_DIR", "SEMANTICVLA_ENGINE_DIR"),
     "dit4dit": ("DIT4DIT_ONNX_DIR", "DIT4DIT_ENGINE_DIR"),
-    "dit4dit_int8": ("DIT4DIT_INT8_ONNX_DIR", "DIT4DIT_INT8_ENGINE_DIR"),
     "groot": ("GROOT_ONNX_DIR", "GROOT_ENGINE_DIR"),
     "starvla": ("STARVLA_ONNX_DIR", "STARVLA_ENGINE_DIR"),
 }
@@ -130,7 +129,7 @@ MODELS = (
         ("prefix_embed.engine", "prefix_lm.engine", "suffix_loop.engine"),
     ),
     Model(
-        "QwenVLA",
+        "SemanticVLA",
         (
             "VL encoder: Qwen3-VL-4B-Instruct",
             "action decoder: DiT-B flow-matching expert",
@@ -147,17 +146,6 @@ MODELS = (
             "action decoder: DiT4DiT action diffusion head",
             "input: 2 LIBERO cameras, cached prompt embeddings",
             "action: 8-step chunk, 10 denoise steps, 7-DoF output",
-        ),
-        ("cosmos_vae_encode.onnx", "cosmos_feature.onnx", "action_loop.onnx"),
-        ("cosmos_vae_encode.engine", "cosmos_feature.engine", "action_loop.engine"),
-    ),
-    Model(
-        "DiT4DiT-INT8",
-        (
-            "VL encoder: Qwen text encoder + Cosmos video DiT",
-            "action decoder: DiT4DiT action diffusion head",
-            "INT8 route: VAE FP16, feature FP16 O3, action_loop strongly typed",
-            "action: 8-step chunk, 4 denoise steps, 7-DoF output",
         ),
         ("cosmos_vae_encode.onnx", "cosmos_feature.onnx", "action_loop.onnx"),
         ("cosmos_vae_encode.engine", "cosmos_feature.engine", "action_loop.engine"),
@@ -517,23 +505,17 @@ class PicppTui(App[None]):
             self.model_dir = MODEL_ROOT / "smolvla_libero"
             self.make = "engines_smolvla"
             self.prompt = DEFAULT_PROMPT
-        elif self.model.name == "QwenVLA":
-            self.runtime = "qwenvla"
-            self.asset_runtime = "qwenvla"
-            self.model_dir = MODEL_ROOT / "qwenvla_libero"
-            self.make = "engines_qwenvla"
+        elif self.model.name == "SemanticVLA":
+            self.runtime = "semanticvla"
+            self.asset_runtime = "semanticvla"
+            self.model_dir = MODEL_ROOT / "semanticvla_libero"
+            self.make = "engines_semanticvla"
             self.prompt = DEFAULT_PROMPT
         elif self.model.name == "DiT4DiT":
             self.runtime = "dit4dit"
             self.asset_runtime = "dit4dit"
             self.model_dir = MODEL_ROOT / "dit4dit_libero"
             self.make = "engines_dit4dit"
-            self.prompt = DEFAULT_PROMPT
-        elif self.model.name == "DiT4DiT-INT8":
-            self.runtime = "dit4dit"
-            self.asset_runtime = "dit4dit_int8"
-            self.model_dir = MODEL_ROOT / "dit4dit_libero_int8"
-            self.make = "engines_dit4dit_int8"
             self.prompt = DEFAULT_PROMPT
         elif self.model.name == "GR00T N1.6":
             self.runtime = "groot"

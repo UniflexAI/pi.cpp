@@ -33,7 +33,7 @@ assets/**/*.plan
 assets/**/*.onnx
 assets/**/*.onnx.data
 assets/**/*.weight
-assets/qwenvla_libero/
-assets/qwenvla_libero_*/
+assets/semanticvla_libero/
+assets/semanticvla_libero_*/
 assets/smolvla_libero/
 assets/smolvla_libero_*/

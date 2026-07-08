@@ -114,11 +114,11 @@ class FastWamPolicy(BasePolicy):
 
 
 @dataclass
-class QwenVlaPolicy(BasePolicy):
+class SemanticVlaPolicy(BasePolicy):
     model_dir: Path
 
     def __post_init__(self) -> None:
-        self._runner = picpp.build_qwenvla_runner(model_dir=self.model_dir)
+        self._runner = picpp.build_semanticvla_runner(model_dir=self.model_dir)
         self.action_horizon = self._runner.action_horizon
         self.action_dim = self._runner.action_dim
         self.image_size = self._runner.image_size

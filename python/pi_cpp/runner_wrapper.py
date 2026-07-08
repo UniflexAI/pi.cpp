@@ -16,7 +16,7 @@ import sentencepiece
 DEFAULT_FASTWAM_MODEL_DIR = Path("assets/fastwam_libero")
 DEFAULT_DIT4DIT_MODEL_DIR = Path("assets/dit4dit_libero")
 DEFAULT_PI05_MODEL_DIR = Path("assets/pi05_libero")
-DEFAULT_QWENVLA_MODEL_DIR = Path("assets/qwenvla_libero")
+DEFAULT_SEMANTICVLA_MODEL_DIR = Path("assets/semanticvla_libero")
 DEFAULT_SMOLVLA_MODEL_DIR = Path("assets/smolvla_libero")
 DEFAULT_GROOT_MODEL_DIR = Path("assets/groot_n1d6_libero")
 DEFAULT_STARVLA_MODEL_DIR = Path("assets/starvla_libero")
@@ -44,12 +44,12 @@ PI05_STATE_STATS_KEY = "state"
 PI05_ACTION_STATS_KEY = "actions"
 PI05_MANIFEST_PATH = "export_manifest.json"
 PI05_SUFFIX_IO_PATH = "io/suffix_step_io.json"
-QWENVLA_ENGINE_DIR = "engines"
-QWENVLA_MANIFEST_PATH = "export_manifest.json"
-QWENVLA_DATASET_STATS_PATH = "dataset_statistics.json"
-QWENVLA_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
-QWENVLA_ACTION_STATS_KEY = "franka"
-QWENVLA_INITIAL_ACTIONS_PATH = "initial_actions.npz"
+SEMANTICVLA_ENGINE_DIR = "engines"
+SEMANTICVLA_MANIFEST_PATH = "export_manifest.json"
+SEMANTICVLA_DATASET_STATS_PATH = "dataset_statistics.json"
+SEMANTICVLA_PROMPT_CACHE_INDEX_PATH = "prompt_cache_index.json"
+SEMANTICVLA_ACTION_STATS_KEY = "franka"
+SEMANTICVLA_INITIAL_ACTIONS_PATH = "initial_actions.npz"
 SMOLVLA_ENGINE_DIR = "engines"
 SMOLVLA_MANIFEST_PATH = "export_manifest.json"
 SMOLVLA_DATASET_STATS_PATH = "dataset_stats.json"
@@ -473,7 +473,7 @@ class Dit4DitRunnerWrapper:
 
 
 @dataclass(frozen=True)
-class QwenVlaModelSpec:
+class SemanticVlaModelSpec:
     num_cameras: int
     image_size: tuple[int, int]
     state_dim: int
@@ -488,20 +488,20 @@ class QwenVlaModelSpec:
 
 
 @dataclass
-class QwenVlaRunnerWrapper:
-    model_dir: Path = DEFAULT_QWENVLA_MODEL_DIR
+class SemanticVlaRunnerWrapper:
+    model_dir: Path = DEFAULT_SEMANTICVLA_MODEL_DIR
 
     def __post_init__(self) -> None:
         self.model_dir = Path(self.model_dir)
-        self.engine_dir = self.model_dir / QWENVLA_ENGINE_DIR
-        self.manifest = json.loads((self.model_dir / QWENVLA_MANIFEST_PATH).read_text())
-        self.prompt_cache_index = json.loads((self.model_dir / QWENVLA_PROMPT_CACHE_INDEX_PATH).read_text())
+        self.engine_dir = self.model_dir / SEMANTICVLA_ENGINE_DIR
+        self.manifest = json.loads((self.model_dir / SEMANTICVLA_MANIFEST_PATH).read_text())
+        self.prompt_cache_index = json.loads((self.model_dir / SEMANTICVLA_PROMPT_CACHE_INDEX_PATH).read_text())
         self.spec = self._load_spec()
-        self._stats = json.loads((self.model_dir / QWENVLA_DATASET_STATS_PATH).read_text())
+        self._stats = json.loads((self.model_dir / SEMANTICVLA_DATASET_STATS_PATH).read_text())
         self.initial_actions = np.ascontiguousarray(
-            np.load(self.model_dir / QWENVLA_INITIAL_ACTIONS_PATH)["actions"].astype(np.float32)
+            np.load(self.model_dir / SEMANTICVLA_INITIAL_ACTIONS_PATH)["actions"].astype(np.float32)
         )
-        self._runner = picpp.QwenVlaOfflineRunner(self.engine_dir)
+        self._runner = picpp.SemanticVlaOfflineRunner(self.engine_dir)
         self._runner.load()
         self._input_shapes = self._runner.input_shapes()
         self.metadata: dict[str, Any] = {"input_shapes": self._input_shapes}
@@ -534,14 +534,14 @@ class QwenVlaRunnerWrapper:
     def default_prompt(self) -> str:
         return str(self.prompt_cache_index[0]["task"])
 
-    def _load_spec(self) -> QwenVlaModelSpec:
+    def _load_spec(self) -> SemanticVlaModelSpec:
         inputs = self.manifest["inputs"]
         qwen = self.manifest["qwen"]
         action = self.manifest["action"]
         image_size = tuple(int(value) for value in inputs["image_size"])
         processor_size = tuple(int(value) for value in qwen["processor_resize"])
         pixel_values_shape = tuple(int(value) for value in qwen["pixel_values_shape"])
-        return QwenVlaModelSpec(
+        return SemanticVlaModelSpec(
             num_cameras=int(inputs["num_cameras"]),
             image_size=(image_size[0], image_size[1]),
             state_dim=int(inputs["state_dim"]),
@@ -610,7 +610,7 @@ class QwenVlaRunnerWrapper:
         return np.ascontiguousarray(np.concatenate(prepared, axis=0).astype(np.float16))
 
     def _unnormalize_actions(self, actions: np.ndarray) -> np.ndarray:
-        stats = self._stats[QWENVLA_ACTION_STATS_KEY]["action"]
+        stats = self._stats[SEMANTICVLA_ACTION_STATS_KEY]["action"]
         mask = np.asarray(stats.get("mask", np.ones_like(stats["min"], dtype=np.bool_)), dtype=np.bool_)
         action_min = np.asarray(stats["min"], dtype=np.float32)
         action_max = np.asarray(stats["max"], dtype=np.float32)
@@ -649,7 +649,7 @@ class QwenVlaRunnerWrapper:
         actions = self._unnormalize_actions(actions)
         postprocess_ms = (perf_counter() - postprocess_start) * 1000.0
         self.metadata = {
-            "model": "qwenvla",
+            "model": "semanticvla",
             "model_dir": str(self.model_dir),
             "engine_dir": str(self.engine_dir),
             "num_cameras": self.spec.num_cameras,
@@ -1517,12 +1517,12 @@ def build_pi05_runner(
     )
 
 
-def build_qwenvla_runner(
+def build_semanticvla_runner(
     *,
     model_dir: str | Path | None = None,
-) -> QwenVlaRunnerWrapper:
-    return QwenVlaRunnerWrapper(
-        model_dir=DEFAULT_QWENVLA_MODEL_DIR if model_dir is None else Path(model_dir),
+) -> SemanticVlaRunnerWrapper:
+    return SemanticVlaRunnerWrapper(
+        model_dir=DEFAULT_SEMANTICVLA_MODEL_DIR if model_dir is None else Path(model_dir),
     )
 
 

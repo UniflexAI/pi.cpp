@@ -35,11 +35,11 @@ FASTWAM_ROBOTWIN_IMAGE_KEYS = (
     "observation.images.cam_left_wrist",
     "observation.images.cam_right_wrist",
 )
-QWENVLA_LIBERO_IMAGE_KEYS = (
+SEMANTICVLA_LIBERO_IMAGE_KEYS = (
     "observation.images.image",
     "observation.images.wrist_image",
 )
-QWENVLA_LIBERO_IMAGE2_KEYS = (
+SEMANTICVLA_LIBERO_IMAGE2_KEYS = (
     "observation.images.image",
     "observation.images.image2",
 )
@@ -362,9 +362,9 @@ def _run_fastwam_eval(*, dataset: str, model_dir: Path | None, progress: bool) -
     return 0
 
 
-def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
+def _run_semanticvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -> int:
     eval_datasets = _load_eval_datasets(dataset)
-    runner = picpp.build_qwenvla_runner(model_dir=model_dir)
+    runner = picpp.build_semanticvla_runner(model_dir=model_dir)
     prompt_by_task = {
         " ".join(str(row["task"]).strip().lower().split()): str(row["task"])
         for row in runner.prompt_cache_index
@@ -377,7 +377,7 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -
     samples = 0
     _print_eval_start(
         enabled=progress,
-        model="qwenvla",
+        model="semanticvla",
         dataset=dataset,
         episodes=episodes,
         action_horizon=action_horizon,
@@ -385,16 +385,16 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -
 
     for episode_index, lerobot_dataset, first_frame, episode_end in _eval_episodes(eval_datasets):
         image_keys = (
-            QWENVLA_LIBERO_IMAGE_KEYS
-            if QWENVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
-            else QWENVLA_LIBERO_IMAGE2_KEYS
+            SEMANTICVLA_LIBERO_IMAGE_KEYS
+            if SEMANTICVLA_LIBERO_IMAGE_KEYS[1] in lerobot_dataset.features
+            else SEMANTICVLA_LIBERO_IMAGE2_KEYS
         )
         last_frame = episode_end - action_horizon
         episode_samples = 0
         if last_frame < first_frame:
             _print_eval_progress(
                 enabled=progress,
-                model="qwenvla",
+                model="semanticvla",
                 dataset=lerobot_dataset.repo_id,
                 episode_index=episode_index,
                 episodes=episodes,
@@ -427,7 +427,7 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -
 
         _print_eval_progress(
             enabled=progress,
-            model="qwenvla",
+            model="semanticvla",
             dataset=lerobot_dataset.repo_id,
             episode_index=episode_index,
             episodes=episodes,
@@ -438,7 +438,7 @@ def _run_qwenvla_eval(*, dataset: str, model_dir: Path | None, progress: bool) -
 
     console.print_json(
         data={
-            "model": "qwenvla",
+            "model": "semanticvla",
             "dataset": dataset,
             "samples": samples,
             "mse": totals["mse"] / samples,
@@ -791,8 +791,8 @@ def run_eval(*, model: str, dataset: str, model_dir: Path | None) -> int:
         return _run_pi05_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "fastwam":
         return _run_fastwam_eval(dataset=dataset, model_dir=model_dir, progress=progress)
-    if model == "qwenvla":
-        return _run_qwenvla_eval(dataset=dataset, model_dir=model_dir, progress=progress)
+    if model == "semanticvla":
+        return _run_semanticvla_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "smolvla":
         return _run_smolvla_eval(dataset=dataset, model_dir=model_dir, progress=progress)
     if model == "dit4dit":

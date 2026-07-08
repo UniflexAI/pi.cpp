@@ -6,7 +6,7 @@ TRT_FLAGS ?= --fp16 --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --
 PI05_PREFIX_EMBED_TRT_FLAGS ?= $(TRT_FLAGS)
 PI05_TRT_FLAGS ?= $(filter-out --fp16,$(TRT_FLAGS)) --stronglyTyped
 DIT4DIT_ACTION_TRT_FLAGS ?= $(filter-out --fp16,$(TRT_FLAGS)) --stronglyTyped
-DIT4DIT_FEATURE_TRT_FLAGS ?= --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference
+DIT4DIT_FEATURE_TRT_FLAGS ?= --fp16 --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference
 GROOT_ACTION_TRT_FLAGS ?= $(filter-out --fp16,$(TRT_FLAGS)) --stronglyTyped
 STARVLA_POLICY_TRT_FLAGS ?= --stronglyTyped --builderOptimizationLevel=3 --memPoolSize=workspace:8192 --skipInference
 
@@ -28,16 +28,14 @@ FASTWAM_ENGINE_DIR ?= assets/fastwam_libero/engines
 FASTWAM_INT8_ONNX_DIR ?= assets/fastwam_libero_int8/onnx
 FASTWAM_INT8_ENGINE_DIR ?= assets/fastwam_libero_int8/engines
 
-QWENVLA_ONNX_DIR ?= assets/qwenvla_libero/onnx
-QWENVLA_ENGINE_DIR ?= assets/qwenvla_libero/engines
+SEMANTICVLA_ONNX_DIR ?= assets/semanticvla_libero/onnx
+SEMANTICVLA_ENGINE_DIR ?= assets/semanticvla_libero/engines
 
 SMOLVLA_ONNX_DIR ?= assets/smolvla_libero/onnx
 SMOLVLA_ENGINE_DIR ?= assets/smolvla_libero/engines
 
 DIT4DIT_ONNX_DIR ?= assets/dit4dit_libero/onnx
 DIT4DIT_ENGINE_DIR ?= assets/dit4dit_libero/engines
-DIT4DIT_INT8_ONNX_DIR ?= assets/dit4dit_libero_int8/onnx
-DIT4DIT_INT8_ENGINE_DIR ?= assets/dit4dit_libero_int8/engines
 
 GROOT_ONNX_DIR ?= assets/groot_n1d6_libero/onnx
 GROOT_ENGINE_DIR ?= assets/groot_n1d6_libero/engines
@@ -51,10 +49,10 @@ VAE_IMAGE_ENCODER_ENGINE ?= $(FASTWAM_ENGINE_DIR)/vae_image_encoder.engine
 VIDEO_PREFILL_ENGINE ?= $(FASTWAM_ENGINE_DIR)/video_prefill.engine
 ACTION_STEP_ENGINE ?= $(FASTWAM_ENGINE_DIR)/action_step_dynamic_kv.engine
 
-QWENVLA_BACKBONE_ONNX ?= $(QWENVLA_ONNX_DIR)/backbone.onnx
-QWENVLA_ACTION_STEP_ONNX ?= $(QWENVLA_ONNX_DIR)/action_step.onnx
-QWENVLA_BACKBONE_ENGINE ?= $(QWENVLA_ENGINE_DIR)/backbone.engine
-QWENVLA_ACTION_STEP_ENGINE ?= $(QWENVLA_ENGINE_DIR)/action_step.engine
+SEMANTICVLA_BACKBONE_ONNX ?= $(SEMANTICVLA_ONNX_DIR)/backbone.onnx
+SEMANTICVLA_ACTION_STEP_ONNX ?= $(SEMANTICVLA_ONNX_DIR)/action_step.onnx
+SEMANTICVLA_BACKBONE_ENGINE ?= $(SEMANTICVLA_ENGINE_DIR)/backbone.engine
+SEMANTICVLA_ACTION_STEP_ENGINE ?= $(SEMANTICVLA_ENGINE_DIR)/action_step.engine
 
 SMOLVLA_PREFIX_EMBED_ONNX ?= $(SMOLVLA_ONNX_DIR)/prefix_embed.onnx
 SMOLVLA_PREFIX_LM_ONNX ?= $(SMOLVLA_ONNX_DIR)/prefix_lm.onnx
@@ -77,7 +75,7 @@ GROOT_ACTION_LOOP_ENGINE ?= $(GROOT_ENGINE_DIR)/action_loop.engine
 STARVLA_POLICY_ONNX ?= $(STARVLA_ONNX_DIR)/policy.onnx
 STARVLA_POLICY_ENGINE ?= $(STARVLA_ENGINE_DIR)/policy.engine
 
-.PHONY: configure engines_pi05 engines_pi05_int8 engines_fastwam engines_fastwam_int8 engines_qwenvla engines_smolvla engines_dit4dit engines_dit4dit_int8 engines_groot engines_starvla clean help
+.PHONY: configure engines_pi05 engines_pi05_int8 engines_fastwam engines_fastwam_int8 engines_semanticvla engines_smolvla engines_dit4dit engines_groot engines_starvla clean help
 
 configure:
 	cmake -S . -B $(BUILD_DIR) -GNinja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
@@ -92,20 +90,17 @@ engines_fastwam: $(VAE_IMAGE_ENCODER_ENGINE) $(VIDEO_PREFILL_ENGINE) $(ACTION_ST
 engines_fastwam_int8:
 	$(MAKE) engines_fastwam FASTWAM_ONNX_DIR=$(FASTWAM_INT8_ONNX_DIR) FASTWAM_ENGINE_DIR=$(FASTWAM_INT8_ENGINE_DIR)
 
-engines_qwenvla: $(QWENVLA_BACKBONE_ENGINE) $(QWENVLA_ACTION_STEP_ENGINE)
+engines_semanticvla: $(SEMANTICVLA_BACKBONE_ENGINE) $(SEMANTICVLA_ACTION_STEP_ENGINE)
 
 engines_smolvla: $(SMOLVLA_PREFIX_EMBED_ENGINE) $(SMOLVLA_PREFIX_LM_ENGINE) $(SMOLVLA_SUFFIX_LOOP_ENGINE)
 
 engines_dit4dit: $(DIT4DIT_VAE_ENGINE) $(DIT4DIT_FEATURE_ENGINE) $(DIT4DIT_ACTION_LOOP_ENGINE)
 
-engines_dit4dit_int8:
-	$(MAKE) engines_dit4dit DIT4DIT_ONNX_DIR=$(DIT4DIT_INT8_ONNX_DIR) DIT4DIT_ENGINE_DIR=$(DIT4DIT_INT8_ENGINE_DIR) DIT4DIT_FEATURE_TRT_FLAGS="--fp16 --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference"
-
 engines_groot: $(GROOT_BACKBONE_ENGINE) $(GROOT_ACTION_LOOP_ENGINE)
 
 engines_starvla: $(STARVLA_POLICY_ENGINE)
 
-$(PI_ENGINE_DIR) $(FASTWAM_ENGINE_DIR) $(QWENVLA_ENGINE_DIR) $(SMOLVLA_ENGINE_DIR) $(DIT4DIT_ENGINE_DIR) $(GROOT_ENGINE_DIR) $(STARVLA_ENGINE_DIR):
+$(PI_ENGINE_DIR) $(FASTWAM_ENGINE_DIR) $(SEMANTICVLA_ENGINE_DIR) $(SMOLVLA_ENGINE_DIR) $(DIT4DIT_ENGINE_DIR) $(GROOT_ENGINE_DIR) $(STARVLA_ENGINE_DIR):
 	mkdir -p $@
 
 $(PREFIX_EMBED_ENGINE): | $(PI_ENGINE_DIR)
@@ -126,11 +121,11 @@ $(VIDEO_PREFILL_ENGINE): | $(FASTWAM_ENGINE_DIR)
 $(ACTION_STEP_ENGINE): | $(FASTWAM_ENGINE_DIR)
 	trtexec --onnx=$(ACTION_STEP_ONNX) --saveEngine=$@ $(TRT_FLAGS)
 
-$(QWENVLA_BACKBONE_ENGINE): | $(QWENVLA_ENGINE_DIR)
-	trtexec --onnx=$(QWENVLA_BACKBONE_ONNX) --saveEngine=$@ --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference
+$(SEMANTICVLA_BACKBONE_ENGINE): | $(SEMANTICVLA_ENGINE_DIR)
+	trtexec --onnx=$(SEMANTICVLA_BACKBONE_ONNX) --saveEngine=$@ --builderOptimizationLevel=3 --memPoolSize=workspace:4096 --skipInference
 
-$(QWENVLA_ACTION_STEP_ENGINE): | $(QWENVLA_ENGINE_DIR)
-	trtexec --onnx=$(QWENVLA_ACTION_STEP_ONNX) --saveEngine=$@ $(TRT_FLAGS)
+$(SEMANTICVLA_ACTION_STEP_ENGINE): | $(SEMANTICVLA_ENGINE_DIR)
+	trtexec --onnx=$(SEMANTICVLA_ACTION_STEP_ONNX) --saveEngine=$@ $(TRT_FLAGS)
 
 $(SMOLVLA_PREFIX_EMBED_ENGINE): | $(SMOLVLA_ENGINE_DIR)
 	trtexec --onnx=$(SMOLVLA_PREFIX_EMBED_ONNX) --saveEngine=$@ $(TRT_FLAGS)
@@ -168,10 +163,9 @@ help:
 	@echo "  make engines_pi05_int8 Convert PI0.5-INT8 ONNX files into TensorRT engines"
 	@echo "  make engines_fastwam  Convert FastWAM ONNX files into TensorRT engines"
 	@echo "  make engines_fastwam_int8 Convert FastWAM-INT8 ONNX files into TensorRT engines"
-	@echo "  make engines_qwenvla  Convert QwenVLA ONNX files into TensorRT engines"
+	@echo "  make engines_semanticvla  Convert SemanticVLA ONNX files into TensorRT engines"
 	@echo "  make engines_smolvla  Convert SmolVLA ONNX files into TensorRT engines"
 	@echo "  make engines_dit4dit  Convert DiT4DiT ONNX files into TensorRT engines"
-	@echo "  make engines_dit4dit_int8 Convert DiT4DiT-INT8 ONNX files into TensorRT engines"
 	@echo "  make engines_groot    Convert GR00T ONNX files into TensorRT engines"
 	@echo "  make engines_starvla  Convert StarVLA ONNX files into TensorRT engines"
 	@echo "  make clean        Remove build directory"
@@ -185,14 +179,12 @@ help:
 	@echo "  FASTWAM_ENGINE_DIR=$(FASTWAM_ENGINE_DIR)"
 	@echo "  FASTWAM_INT8_ONNX_DIR=$(FASTWAM_INT8_ONNX_DIR)"
 	@echo "  FASTWAM_INT8_ENGINE_DIR=$(FASTWAM_INT8_ENGINE_DIR)"
-	@echo "  QWENVLA_ONNX_DIR=$(QWENVLA_ONNX_DIR)"
-	@echo "  QWENVLA_ENGINE_DIR=$(QWENVLA_ENGINE_DIR)"
+	@echo "  SEMANTICVLA_ONNX_DIR=$(SEMANTICVLA_ONNX_DIR)"
+	@echo "  SEMANTICVLA_ENGINE_DIR=$(SEMANTICVLA_ENGINE_DIR)"
 	@echo "  SMOLVLA_ONNX_DIR=$(SMOLVLA_ONNX_DIR)"
 	@echo "  SMOLVLA_ENGINE_DIR=$(SMOLVLA_ENGINE_DIR)"
 	@echo "  DIT4DIT_ONNX_DIR=$(DIT4DIT_ONNX_DIR)"
 	@echo "  DIT4DIT_ENGINE_DIR=$(DIT4DIT_ENGINE_DIR)"
-	@echo "  DIT4DIT_INT8_ONNX_DIR=$(DIT4DIT_INT8_ONNX_DIR)"
-	@echo "  DIT4DIT_INT8_ENGINE_DIR=$(DIT4DIT_INT8_ENGINE_DIR)"
 	@echo "  GROOT_ONNX_DIR=$(GROOT_ONNX_DIR)"
 	@echo "  GROOT_ENGINE_DIR=$(GROOT_ENGINE_DIR)"
 	@echo "  STARVLA_ONNX_DIR=$(STARVLA_ONNX_DIR)"

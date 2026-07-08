@@ -105,10 +105,10 @@ def _run_fastwam_latency(*, model_dir: Path | None, prompt: str) -> dict:
     return metadata
 
 
-def _run_qwenvla_latency(*, model_dir: Path | None) -> dict:
+def _run_semanticvla_latency(*, model_dir: Path | None) -> dict:
     show_progress = os.environ.get("PICPP_LATENCY_PROGRESS") == "1"
     rng = np.random.default_rng(SEED)
-    runner = picpp.build_qwenvla_runner(model_dir=model_dir)
+    runner = picpp.build_semanticvla_runner(model_dir=model_dir)
     height, width = runner.image_size
     images = [rng.integers(0, 256, (height, width, 3), dtype=np.uint8) for _ in range(runner.num_cameras)]
     state = np.zeros(runner.state_dim, dtype=np.float32)
@@ -320,8 +320,8 @@ def run_latency(*, model: str, model_dir: Path | None, prompt: str) -> int:
         metadata = _run_pi05_latency(model_dir=model_dir, prompt=prompt)
     elif model == "fastwam":
         metadata = _run_fastwam_latency(model_dir=model_dir, prompt=prompt)
-    elif model == "qwenvla":
-        metadata = _run_qwenvla_latency(model_dir=model_dir)
+    elif model == "semanticvla":
+        metadata = _run_semanticvla_latency(model_dir=model_dir)
     elif model == "smolvla":
         metadata = _run_smolvla_latency(model_dir=model_dir)
     elif model == "dit4dit":

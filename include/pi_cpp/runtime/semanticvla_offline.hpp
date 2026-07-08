@@ -9,29 +9,29 @@
 #include "pi_cpp/core/host_tensor.hpp"
 #include "pi_cpp/core/status.hpp"
 #include "pi_cpp/core/trt_engine.hpp"
-#include "pi_cpp/runtime/qwenvla_contract.hpp"
+#include "pi_cpp/runtime/semanticvla_contract.hpp"
 #include "pi_cpp/runtime/utils/tensorrt_runtime.hpp"
 
 namespace pi_cpp {
 
-struct QwenVlaStageTimers {
+struct SemanticVlaStageTimers {
   runtime::CudaEventTimer backbone;
   runtime::CudaEventTimer action_loop;
 
   Status Init();
 };
 
-struct QwenVlaOfflineRequest {
+struct SemanticVlaOfflineRequest {
   HostTensor input_ids;
   HostTensor attention_mask;
   HostTensor position_ids;
   HostTensor visual_select;
   HostTensor pixel_values;
   HostTensor actions;
-  int steps = qwenvla::kDefaultInferenceSteps;
+  int steps = semanticvla::kDefaultInferenceSteps;
 };
 
-struct QwenVlaRunResult {
+struct SemanticVlaRunResult {
   double load_ms = 0.0;
   double infer_ms = 0.0;
   double backbone_ms = 0.0;
@@ -40,18 +40,18 @@ struct QwenVlaRunResult {
   std::vector<float> action;
 };
 
-class QwenVlaOfflineRunner {
+class SemanticVlaOfflineRunner {
  public:
-  explicit QwenVlaOfflineRunner(std::filesystem::path engine_dir);
-  ~QwenVlaOfflineRunner();
+  explicit SemanticVlaOfflineRunner(std::filesystem::path engine_dir);
+  ~SemanticVlaOfflineRunner();
 
-  QwenVlaOfflineRunner(QwenVlaOfflineRunner&&) = delete;
-  QwenVlaOfflineRunner& operator=(QwenVlaOfflineRunner&&) = delete;
-  QwenVlaOfflineRunner(const QwenVlaOfflineRunner&) = delete;
-  QwenVlaOfflineRunner& operator=(const QwenVlaOfflineRunner&) = delete;
+  SemanticVlaOfflineRunner(SemanticVlaOfflineRunner&&) = delete;
+  SemanticVlaOfflineRunner& operator=(SemanticVlaOfflineRunner&&) = delete;
+  SemanticVlaOfflineRunner(const SemanticVlaOfflineRunner&) = delete;
+  SemanticVlaOfflineRunner& operator=(const SemanticVlaOfflineRunner&) = delete;
 
   Status Load();
-  Status RunOnce(const QwenVlaOfflineRequest& request, QwenVlaRunResult* result);
+  Status RunOnce(const SemanticVlaOfflineRequest& request, SemanticVlaRunResult* result);
 
   [[nodiscard]] std::vector<TensorSpec> input_specs() const;
   [[nodiscard]] double load_ms() const;
@@ -65,7 +65,7 @@ class QwenVlaOfflineRunner {
   runtime::StageWorkspace action_workspace_;
   runtime::StagePlan backbone_plan_;
   runtime::StagePlan action_plan_;
-  QwenVlaStageTimers timers_;
+  SemanticVlaStageTimers timers_;
   runtime::CudaStream stream_;
   runtime::DeviceTensor input_ids_;
   runtime::DeviceTensor attention_mask_;

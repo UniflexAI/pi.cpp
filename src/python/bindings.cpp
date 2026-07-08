@@ -15,7 +15,7 @@
 #include "pi_cpp/runtime/fastwam_offline.hpp"
 #include "pi_cpp/runtime/groot_offline.hpp"
 #include "pi_cpp/runtime/pi05_offline.hpp"
-#include "pi_cpp/runtime/qwenvla_offline.hpp"
+#include "pi_cpp/runtime/semanticvla_offline.hpp"
 #include "pi_cpp/runtime/smolvla_offline.hpp"
 #include "pi_cpp/runtime/starvla_offline.hpp"
 
@@ -109,7 +109,7 @@ py::dict InputShapesToDict(const pi_cpp::GrootOfflineRunner& runner) {
   return out;
 }
 
-py::dict InputShapesToDict(const pi_cpp::QwenVlaOfflineRunner& runner) {
+py::dict InputShapesToDict(const pi_cpp::SemanticVlaOfflineRunner& runner) {
   py::dict out;
   for (const auto& spec : runner.input_specs()) {
     out[py::str(spec.name)] = spec.shape.dims;
@@ -167,7 +167,7 @@ py::dict ResultToDict(const pi_cpp::GrootRunResult& result) {
   return out;
 }
 
-py::dict ResultToDict(const pi_cpp::QwenVlaRunResult& result) {
+py::dict ResultToDict(const pi_cpp::SemanticVlaRunResult& result) {
   py::dict out;
   out["load_ms"] = result.load_ms;
   out["infer_ms"] = result.infer_ms;
@@ -373,24 +373,24 @@ PYBIND11_MODULE(_native, m) {
         return result;
       });
 
-  py::class_<pi_cpp::QwenVlaRunResult>(m, "QwenVlaResult")
-      .def_readonly("load_ms", &pi_cpp::QwenVlaRunResult::load_ms)
-      .def_readonly("infer_ms", &pi_cpp::QwenVlaRunResult::infer_ms)
-      .def_readonly("backbone_ms", &pi_cpp::QwenVlaRunResult::backbone_ms)
-      .def_readonly("action_loop_ms", &pi_cpp::QwenVlaRunResult::action_loop_ms)
-      .def_readonly("action_shape", &pi_cpp::QwenVlaRunResult::action_shape)
-      .def_readonly("action", &pi_cpp::QwenVlaRunResult::action)
-      .def("to_dict", py::overload_cast<const pi_cpp::QwenVlaRunResult&>(&ResultToDict));
+  py::class_<pi_cpp::SemanticVlaRunResult>(m, "SemanticVlaResult")
+      .def_readonly("load_ms", &pi_cpp::SemanticVlaRunResult::load_ms)
+      .def_readonly("infer_ms", &pi_cpp::SemanticVlaRunResult::infer_ms)
+      .def_readonly("backbone_ms", &pi_cpp::SemanticVlaRunResult::backbone_ms)
+      .def_readonly("action_loop_ms", &pi_cpp::SemanticVlaRunResult::action_loop_ms)
+      .def_readonly("action_shape", &pi_cpp::SemanticVlaRunResult::action_shape)
+      .def_readonly("action", &pi_cpp::SemanticVlaRunResult::action)
+      .def("to_dict", py::overload_cast<const pi_cpp::SemanticVlaRunResult&>(&ResultToDict));
 
-  py::class_<pi_cpp::QwenVlaOfflineRunner>(m, "QwenVlaOfflineRunner")
+  py::class_<pi_cpp::SemanticVlaOfflineRunner>(m, "SemanticVlaOfflineRunner")
       .def(py::init<std::filesystem::path>())
-      .def("load", [](pi_cpp::QwenVlaOfflineRunner& runner) {
+      .def("load", [](pi_cpp::SemanticVlaOfflineRunner& runner) {
         ThrowIfError(runner.Load());
       })
-      .def_property_readonly("load_ms", &pi_cpp::QwenVlaOfflineRunner::load_ms)
-      .def("input_shapes", py::overload_cast<const pi_cpp::QwenVlaOfflineRunner&>(&InputShapesToDict))
-      .def("run_once", [](pi_cpp::QwenVlaOfflineRunner& runner, const py::dict& tensors, int steps) {
-        pi_cpp::QwenVlaOfflineRequest request;
+      .def_property_readonly("load_ms", &pi_cpp::SemanticVlaOfflineRunner::load_ms)
+      .def("input_shapes", py::overload_cast<const pi_cpp::SemanticVlaOfflineRunner&>(&InputShapesToDict))
+      .def("run_once", [](pi_cpp::SemanticVlaOfflineRunner& runner, const py::dict& tensors, int steps) {
+        pi_cpp::SemanticVlaOfflineRequest request;
         request.input_ids = HostTensorFromArray("input_ids", DictArray(tensors, "input_ids"));
         request.attention_mask = HostTensorFromArray("attention_mask", DictArray(tensors, "attention_mask"));
         request.position_ids = HostTensorFromArray("position_ids", DictArray(tensors, "position_ids"));
@@ -398,7 +398,7 @@ PYBIND11_MODULE(_native, m) {
         request.pixel_values = HostTensorFromArray("pixel_values", DictArray(tensors, "pixel_values"));
         request.actions = HostTensorFromArray("actions", DictArray(tensors, "actions"));
         request.steps = steps;
-        pi_cpp::QwenVlaRunResult result;
+        pi_cpp::SemanticVlaRunResult result;
         ThrowIfError(runner.RunOnce(request, &result));
         return result;
       });

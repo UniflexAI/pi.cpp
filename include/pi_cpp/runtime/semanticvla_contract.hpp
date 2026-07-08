@@ -2,13 +2,13 @@
 
 #include <string_view>
 
-namespace pi_cpp::qwenvla {
+namespace pi_cpp::semanticvla {
 
-inline constexpr std::string_view kModelName = "qwenvla";
-inline constexpr std::string_view kDefaultEngineDir = "assets/qwenvla_libero/engines";
+inline constexpr std::string_view kModelName = "semanticvla";
+inline constexpr std::string_view kDefaultEngineDir = "assets/semanticvla_libero/engines";
 
-inline constexpr std::string_view kBackboneStage = "qwenvla_backbone";
-inline constexpr std::string_view kActionStepStage = "qwenvla_action_step";
+inline constexpr std::string_view kBackboneStage = "semanticvla_backbone";
+inline constexpr std::string_view kActionStepStage = "semanticvla_action_step";
 
 inline constexpr std::string_view kBackboneEngine = "backbone.engine";
 inline constexpr std::string_view kActionStepEngine = "action_step.engine";
@@ -27,4 +27,4 @@ inline constexpr std::string_view kActionsNext = "actions_next";
 inline constexpr int kDefaultInferenceSteps = 10;
 inline constexpr int kDefaultTimestepBuckets = 1000;
 
-}  // namespace pi_cpp::qwenvla
+}  // namespace pi_cpp::semanticvla

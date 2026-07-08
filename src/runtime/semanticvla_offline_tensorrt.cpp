@@ -1,4 +1,4 @@
-#include "pi_cpp/runtime/qwenvla_offline.hpp"
+#include "pi_cpp/runtime/semanticvla_offline.hpp"
 
 #include <cuda_runtime_api.h>
 
@@ -13,7 +13,7 @@
 #include "pi_cpp/core/status.hpp"
 #include "pi_cpp/core/tensor.hpp"
 #include "pi_cpp/core/trt_engine.hpp"
-#include "pi_cpp/runtime/qwenvla_contract.hpp"
+#include "pi_cpp/runtime/semanticvla_contract.hpp"
 #include "pi_cpp/runtime/utils/tensorrt_runtime.hpp"
 
 namespace pi_cpp {
@@ -24,8 +24,8 @@ using runtime::DeviceTensor;
 using runtime::StagePlan;
 using runtime::StageWorkspace;
 
-Status ValidateQwenVlaRequest(const QwenVlaOfflineRequest& request) {
-  if (request.steps <= 0) return Status::InvalidArgument("QwenVLA steps must be positive");
+Status ValidateSemanticVlaRequest(const SemanticVlaOfflineRequest& request) {
+  if (request.steps <= 0) return Status::InvalidArgument("SemanticVLA steps must be positive");
   return Status::Ok();
 }
 
@@ -39,13 +39,13 @@ Status CopyInt64Scalar(DeviceTensor* tensor, std::int64_t value, cudaStream_t st
 }
 
 Status CopyActionsToFloatVector(const DeviceTensor& tensor, cudaStream_t stream, std::vector<float>* values) {
-  if (tensor.spec.dtype != DType::kFloat32) return Status::InvalidArgument("QwenVLA final actions must be float32");
+  if (tensor.spec.dtype != DType::kFloat32) return Status::InvalidArgument("SemanticVLA final actions must be float32");
   values->assign(static_cast<std::size_t>(tensor.spec.shape.NumElements()), 0.0F);
   RETURN_IF_ERROR(runtime::CopyDeviceToHost(tensor, values->data(), tensor.spec.NumBytes(), stream));
-  return runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed for QwenVLA action copy");
+  return runtime::CheckCuda(cudaStreamSynchronize(stream), "cudaStreamSynchronize failed for SemanticVLA action copy");
 }
 
-Status RunQwenVlaStages(TrtEngine& backbone,
+Status RunSemanticVlaStages(TrtEngine& backbone,
                         TrtEngine& action_step,
                         std::array<DeviceTensor, 2>* action_buffers,
                         DeviceTensor* timestep,
@@ -53,12 +53,12 @@ Status RunQwenVlaStages(TrtEngine& backbone,
                         StagePlan* action_plan,
                         StageWorkspace* backbone_workspace,
                         StageWorkspace* action_workspace,
-                        QwenVlaStageTimers* timers,
+                        SemanticVlaStageTimers* timers,
                         std::size_t action_input_index,
                         std::size_t action_output_index,
                         cudaStream_t stream,
-                        const QwenVlaOfflineRequest& request,
-                        QwenVlaRunResult* result) {
+                        const SemanticVlaOfflineRequest& request,
+                        SemanticVlaRunResult* result) {
   RETURN_IF_ERROR(timers->backbone.Start(stream));
   RETURN_IF_ERROR(runtime::RunStage(backbone, backbone_plan, backbone_workspace, stream));
   RETURN_IF_ERROR(timers->backbone.Stop(stream));
@@ -70,7 +70,7 @@ Status RunQwenVlaStages(TrtEngine& backbone,
   for (int step = 0; step < request.steps; ++step) {
     const std::int64_t timestep_value = static_cast<std::int64_t>(
         (static_cast<float>(step) / static_cast<float>(request.steps)) *
-        static_cast<float>(qwenvla::kDefaultTimestepBuckets));
+        static_cast<float>(semanticvla::kDefaultTimestepBuckets));
     RETURN_IF_ERROR(CopyInt64Scalar(timestep, timestep_value, stream));
 
     action_plan->input_views[action_input_index] = current_actions->view();
@@ -93,19 +93,19 @@ Status RunQwenVlaStages(TrtEngine& backbone,
 
 }  // namespace
 
-Status QwenVlaStageTimers::Init() {
-  RETURN_IF_ERROR(backbone.Init(std::string(qwenvla::kBackboneStage)));
-  return action_loop.Init(std::string(qwenvla::kActionStepStage));
+Status SemanticVlaStageTimers::Init() {
+  RETURN_IF_ERROR(backbone.Init(std::string(semanticvla::kBackboneStage)));
+  return action_loop.Init(std::string(semanticvla::kActionStepStage));
 }
 
-QwenVlaOfflineRunner::QwenVlaOfflineRunner(std::filesystem::path engine_dir)
+SemanticVlaOfflineRunner::SemanticVlaOfflineRunner(std::filesystem::path engine_dir)
     : engine_dir_(std::move(engine_dir)),
-      backbone_(engine_dir_ / std::string(qwenvla::kBackboneEngine)),
-      action_step_(engine_dir_ / std::string(qwenvla::kActionStepEngine)) {}
+      backbone_(engine_dir_ / std::string(semanticvla::kBackboneEngine)),
+      action_step_(engine_dir_ / std::string(semanticvla::kActionStepEngine)) {}
 
-QwenVlaOfflineRunner::~QwenVlaOfflineRunner() = default;
+SemanticVlaOfflineRunner::~SemanticVlaOfflineRunner() = default;
 
-Status QwenVlaOfflineRunner::Load() {
+Status SemanticVlaOfflineRunner::Load() {
   auto start = std::chrono::steady_clock::now();
   RETURN_IF_ERROR(runtime::LoadEngine(&backbone_));
   RETURN_IF_ERROR(runtime::LoadEngine(&action_step_));
@@ -115,21 +115,21 @@ Status QwenVlaOfflineRunner::Load() {
   RETURN_IF_ERROR(timers_.Init());
   RETURN_IF_ERROR(stream_.Init());
 
-  const auto* input_ids_spec = FindTensorSpec(backbone_.inputs(), qwenvla::kInputIds);
-  const auto* attention_mask_spec = FindTensorSpec(backbone_.inputs(), qwenvla::kAttentionMask);
-  const auto* position_ids_spec = FindTensorSpec(backbone_.inputs(), qwenvla::kPositionIds);
-  const auto* visual_select_spec = FindTensorSpec(backbone_.inputs(), qwenvla::kVisualSelect);
-  const auto* pixel_values_spec = FindTensorSpec(backbone_.inputs(), qwenvla::kPixelValues);
-  const auto* actions_spec = FindTensorSpec(action_step_.inputs(), qwenvla::kActions);
-  const auto* timestep_spec = FindTensorSpec(action_step_.inputs(), qwenvla::kTimestep);
-  const auto* actions_next_spec = FindTensorSpec(action_step_.outputs(), qwenvla::kActionsNext);
+  const auto* input_ids_spec = FindTensorSpec(backbone_.inputs(), semanticvla::kInputIds);
+  const auto* attention_mask_spec = FindTensorSpec(backbone_.inputs(), semanticvla::kAttentionMask);
+  const auto* position_ids_spec = FindTensorSpec(backbone_.inputs(), semanticvla::kPositionIds);
+  const auto* visual_select_spec = FindTensorSpec(backbone_.inputs(), semanticvla::kVisualSelect);
+  const auto* pixel_values_spec = FindTensorSpec(backbone_.inputs(), semanticvla::kPixelValues);
+  const auto* actions_spec = FindTensorSpec(action_step_.inputs(), semanticvla::kActions);
+  const auto* timestep_spec = FindTensorSpec(action_step_.inputs(), semanticvla::kTimestep);
+  const auto* actions_next_spec = FindTensorSpec(action_step_.outputs(), semanticvla::kActionsNext);
   if (input_ids_spec == nullptr || attention_mask_spec == nullptr || position_ids_spec == nullptr ||
       visual_select_spec == nullptr || pixel_values_spec == nullptr || actions_spec == nullptr ||
       timestep_spec == nullptr || actions_next_spec == nullptr) {
-    return Status::InvalidArgument("QwenVLA engine tensor contract is missing a required tensor");
+    return Status::InvalidArgument("SemanticVLA engine tensor contract is missing a required tensor");
   }
   if (actions_spec->dtype != actions_next_spec->dtype || actions_spec->NumBytes() != actions_next_spec->NumBytes()) {
-    return Status::InvalidArgument("QwenVLA actions and actions_next contracts must match");
+    return Status::InvalidArgument("SemanticVLA actions and actions_next contracts must match");
   }
 
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*input_ids_spec, &input_ids_));
@@ -142,43 +142,43 @@ Status QwenVlaOfflineRunner::Load() {
   RETURN_IF_ERROR(runtime::AllocateDeviceTensor(*timestep_spec, &timestep_));
 
   RETURN_IF_ERROR(runtime::PrepareStagePlan(backbone_, &backbone_plan_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, qwenvla::kInputIds, input_ids_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, qwenvla::kAttentionMask, attention_mask_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, qwenvla::kPositionIds, position_ids_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, qwenvla::kVisualSelect, visual_select_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, qwenvla::kPixelValues, pixel_values_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, semanticvla::kInputIds, input_ids_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, semanticvla::kAttentionMask, attention_mask_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, semanticvla::kPositionIds, position_ids_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, semanticvla::kVisualSelect, visual_select_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&backbone_plan_, semanticvla::kPixelValues, pixel_values_));
 
-  auto last_hidden = backbone_workspace_.named_outputs.find(std::string(qwenvla::kLastHidden));
+  auto last_hidden = backbone_workspace_.named_outputs.find(std::string(semanticvla::kLastHidden));
   if (last_hidden == backbone_workspace_.named_outputs.end()) {
-    return Status::InvalidArgument("QwenVLA backbone is missing last_hidden output");
+    return Status::InvalidArgument("SemanticVLA backbone is missing last_hidden output");
   }
   RETURN_IF_ERROR(runtime::PrepareStagePlan(action_step_, &action_plan_));
-  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, qwenvla::kLastHidden, *last_hidden->second));
-  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, qwenvla::kActions, action_buffers_[0]));
-  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, qwenvla::kTimestep, timestep_));
-  RETURN_IF_ERROR(runtime::FindStageInputIndex(action_plan_, qwenvla::kActions, &action_input_index_));
+  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, semanticvla::kLastHidden, *last_hidden->second));
+  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, semanticvla::kActions, action_buffers_[0]));
+  RETURN_IF_ERROR(runtime::BindStageInput(&action_plan_, semanticvla::kTimestep, timestep_));
+  RETURN_IF_ERROR(runtime::FindStageInputIndex(action_plan_, semanticvla::kActions, &action_input_index_));
 
   action_output_index_ = action_step_.outputs().size();
   for (std::size_t index = 0; index < action_step_.outputs().size(); ++index) {
-    if (action_step_.outputs()[index].name == qwenvla::kActionsNext) {
+    if (action_step_.outputs()[index].name == semanticvla::kActionsNext) {
       action_output_index_ = index;
       break;
     }
   }
   if (action_output_index_ == action_step_.outputs().size()) {
-    return Status::InvalidArgument("QwenVLA action stage is missing actions_next output");
+    return Status::InvalidArgument("SemanticVLA action stage is missing actions_next output");
   }
 
   load_ms_ = runtime::ElapsedMs(start);
   return Status::Ok();
 }
 
-Status QwenVlaOfflineRunner::RunOnce(const QwenVlaOfflineRequest& request, QwenVlaRunResult* result) {
-  if (result == nullptr) return Status::InvalidArgument("QwenVLA result is null");
-  *result = QwenVlaRunResult{};
+Status SemanticVlaOfflineRunner::RunOnce(const SemanticVlaOfflineRequest& request, SemanticVlaRunResult* result) {
+  if (result == nullptr) return Status::InvalidArgument("SemanticVLA result is null");
+  *result = SemanticVlaRunResult{};
   result->load_ms = load_ms_;
 
-  RETURN_IF_ERROR(ValidateQwenVlaRequest(request));
+  RETURN_IF_ERROR(ValidateSemanticVlaRequest(request));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.input_ids, &input_ids_, stream_.get()));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.attention_mask, &attention_mask_, stream_.get()));
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.position_ids, &position_ids_, stream_.get()));
@@ -187,7 +187,7 @@ Status QwenVlaOfflineRunner::RunOnce(const QwenVlaOfflineRequest& request, QwenV
   RETURN_IF_ERROR(runtime::CopyHostToDevice(request.actions, &action_buffers_[0], stream_.get()));
 
   auto start = std::chrono::steady_clock::now();
-  Status status = RunQwenVlaStages(backbone_, action_step_, &action_buffers_, &timestep_, &backbone_plan_,
+  Status status = RunSemanticVlaStages(backbone_, action_step_, &action_buffers_, &timestep_, &backbone_plan_,
                                    &action_plan_, &backbone_workspace_, &action_workspace_, &timers_,
                                    action_input_index_, action_output_index_, stream_.get(), request, result);
   if (status.ok()) status = stream_.Synchronize();
@@ -195,9 +195,9 @@ Status QwenVlaOfflineRunner::RunOnce(const QwenVlaOfflineRequest& request, QwenV
   return status;
 }
 
-double QwenVlaOfflineRunner::load_ms() const { return load_ms_; }
+double SemanticVlaOfflineRunner::load_ms() const { return load_ms_; }
 
-std::vector<TensorSpec> QwenVlaOfflineRunner::input_specs() const {
+std::vector<TensorSpec> SemanticVlaOfflineRunner::input_specs() const {
   return {
       input_ids_.spec,
       attention_mask_.spec,

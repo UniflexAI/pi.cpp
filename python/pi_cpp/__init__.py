@@ -13,9 +13,9 @@ __all__ = [
     "Pi05OfflineRunner",
     "Pi05Result",
     "Pi05RunnerWrapper",
-    "QwenVlaOfflineRunner",
-    "QwenVlaResult",
-    "QwenVlaRunnerWrapper",
+    "SemanticVlaOfflineRunner",
+    "SemanticVlaResult",
+    "SemanticVlaRunnerWrapper",
     "SmolVlaOfflineRunner",
     "SmolVlaResult",
     "SmolVlaRunnerWrapper",
@@ -26,7 +26,7 @@ __all__ = [
     "build_dit4dit_runner",
     "build_groot_runner",
     "build_pi05_runner",
-    "build_qwenvla_runner",
+    "build_semanticvla_runner",
     "build_smolvla_runner",
     "build_starvla_runner",
 ]
@@ -38,14 +38,14 @@ def __getattr__(name: str):
         "Dit4DitRunnerWrapper",
         "GrootRunnerWrapper",
         "Pi05RunnerWrapper",
-        "QwenVlaRunnerWrapper",
+        "SemanticVlaRunnerWrapper",
         "SmolVlaRunnerWrapper",
         "StarVlaRunnerWrapper",
         "build_fastwam_runner",
         "build_dit4dit_runner",
         "build_groot_runner",
         "build_pi05_runner",
-        "build_qwenvla_runner",
+        "build_semanticvla_runner",
         "build_smolvla_runner",
         "build_starvla_runner",
     }:
@@ -54,14 +54,14 @@ def __getattr__(name: str):
             Dit4DitRunnerWrapper,
             GrootRunnerWrapper,
             Pi05RunnerWrapper,
-            QwenVlaRunnerWrapper,
+            SemanticVlaRunnerWrapper,
             SmolVlaRunnerWrapper,
             StarVlaRunnerWrapper,
             build_fastwam_runner,
             build_dit4dit_runner,
             build_groot_runner,
             build_pi05_runner,
-            build_qwenvla_runner,
+            build_semanticvla_runner,
             build_smolvla_runner,
             build_starvla_runner,
         )
@@ -70,14 +70,14 @@ def __getattr__(name: str):
         globals()["Dit4DitRunnerWrapper"] = Dit4DitRunnerWrapper
         globals()["GrootRunnerWrapper"] = GrootRunnerWrapper
         globals()["Pi05RunnerWrapper"] = Pi05RunnerWrapper
-        globals()["QwenVlaRunnerWrapper"] = QwenVlaRunnerWrapper
+        globals()["SemanticVlaRunnerWrapper"] = SemanticVlaRunnerWrapper
         globals()["SmolVlaRunnerWrapper"] = SmolVlaRunnerWrapper
         globals()["StarVlaRunnerWrapper"] = StarVlaRunnerWrapper
         globals()["build_fastwam_runner"] = build_fastwam_runner
         globals()["build_dit4dit_runner"] = build_dit4dit_runner
         globals()["build_groot_runner"] = build_groot_runner
         globals()["build_pi05_runner"] = build_pi05_runner
-        globals()["build_qwenvla_runner"] = build_qwenvla_runner
+        globals()["build_semanticvla_runner"] = build_semanticvla_runner
         globals()["build_smolvla_runner"] = build_smolvla_runner
         globals()["build_starvla_runner"] = build_starvla_runner
         return globals()[name]

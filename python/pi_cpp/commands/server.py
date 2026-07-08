@@ -11,12 +11,12 @@ from pi_cpp.server.policy import (
     FastWamPolicy,
     GrootPolicy,
     Pi05Policy,
-    QwenVlaPolicy,
+    SemanticVlaPolicy,
     SmolVlaPolicy,
     StarVlaPolicy,
 )
 
-Model = Literal["pi05", "fastwam", "qwenvla", "smolvla", "dit4dit", "groot", "starvla"]
+Model = Literal["pi05", "fastwam", "semanticvla", "smolvla", "dit4dit", "groot", "starvla"]
 websocket_server_module._server.serve = partial(
     websocket_server_module._server.serve,
     ping_interval=None,
@@ -29,8 +29,8 @@ def run_server(*, model: Model, model_dir: Path, host: str, port: int) -> int:
         policy = Pi05Policy(model_dir=model_dir)
     elif model == "fastwam":
         policy = FastWamPolicy(model_dir=model_dir)
-    elif model == "qwenvla":
-        policy = QwenVlaPolicy(model_dir=model_dir)
+    elif model == "semanticvla":
+        policy = SemanticVlaPolicy(model_dir=model_dir)
     elif model == "smolvla":
         policy = SmolVlaPolicy(model_dir=model_dir)
     elif model == "dit4dit":
